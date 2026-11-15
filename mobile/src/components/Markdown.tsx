@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
-import { StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
+import { StyleSheet, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
+import { Text } from '@/components/Text'
 import { font, useTheme } from '@/theme'
 
 // Just enough Markdown for chat replies: paragraphs, headings, bullet and

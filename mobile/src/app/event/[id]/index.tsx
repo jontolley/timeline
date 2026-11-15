@@ -6,15 +6,16 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  Text,
   View,
   useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native'
+import { Text } from '@/components/Text'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Image } from 'expo-image'
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router'
+import { StatusBar } from 'expo-status-bar'
 import { getEvent } from '@/api/events'
 import { listPeople } from '@/api/people'
 import { listThreads } from '@/api/threads'
@@ -128,7 +129,7 @@ function YearRibbon({ iso }: { iso: string }) {
       <View style={[ribbon.mark, { left: `${pct * 100}%`, backgroundColor: t.card, borderColor: t.label }]} />
       <View style={ribbon.months}>
         {MONTH_INITIALS.map((m, i) => (
-          <Text key={i} style={[ribbon.month, { color: i === month ? t.label : t.secondary }]}>
+          <Text key={i} allowFontScaling={false} style={[ribbon.month, { color: i === month ? t.label : t.secondary }]}>
             {m}
           </Text>
         ))}
@@ -169,6 +170,8 @@ export default function EventDetailScreen() {
   const [peopleById, setPeopleById] = useState<Record<string, string>>({})
   const [page, setPage] = useState(0)
   const [lightbox, setLightbox] = useState<number | null>(null)
+  // True once the photo hero has scrolled up past the status bar.
+  const [pastHero, setPastHero] = useState(false)
   const heroRef = useRef<ComponentRef<typeof ScrollView>>(null)
   // Tracks whether we ever loaded the event, so a later 404 (deleted from the
   // edit screen) can bounce back instead of showing an error. A ref, not state,
@@ -360,7 +363,7 @@ export default function EventDetailScreen() {
           onPress={() => m.url && router.push({ pathname: '/pdf', params: { url: m.url, title: event.title } })}
           disabled={!m.url}
         >
-          <RowIcon icon="doc.text.fill" tone="danger" />
+          <RowIcon icon="doc.text.fill" tone="doc" />
           <View style={styles.rowMain}>
             <Text style={styles.rowTitle}>Document</Text>
             {m.page_count ? (
@@ -393,7 +396,21 @@ export default function EventDetailScreen() {
 
   return (
     <View style={styles.safe}>
-      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}>
+      {/* White clock and battery while they sit on the photo's scrim. */}
+      {onPhoto && !pastHero ? <StatusBar style="light" /> : null}
+      <ScrollView
+        contentInsetAdjustmentBehavior="never"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 40 }}
+        scrollEventThrottle={32}
+        onScroll={
+          onPhoto
+            ? (e) => {
+                const past = e.nativeEvent.contentOffset.y > HERO_H - 26 - insets.top - 10
+                setPastHero((p) => (p === past ? p : past))
+              }
+            : undefined
+        }
+      >
         {hero === 'photo' ? (
           <View style={{ height: HERO_H }}>
             <ScrollView
@@ -427,6 +444,7 @@ export default function EventDetailScreen() {
                 )
               })}
             </ScrollView>
+            <View style={[styles.scrim, { height: insets.top + 80 }]} pointerEvents="none" />
             {visual.length > 1 ? (
               <View style={styles.pager} pointerEvents="none">
                 {visual.map((m, i) => (
@@ -497,7 +515,12 @@ export default function EventDetailScreen() {
           ) : null}
 
           {visual.length > 1 ? (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.thumbs}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.thumbStrip}
+              contentContainerStyle={styles.thumbs}
+            >
               {visual.map((m, i) => {
                 const s = src(m, false)
                 return (
@@ -582,6 +605,14 @@ function makeStyles(t: Theme) {
     pressed: { opacity: 0.6 },
     topBar: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 10 },
     topRight: { flexDirection: 'row', gap: 10 },
+    // Darkens the top of the hero so the status bar and the glass buttons read on any photo.
+    scrim: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      experimental_backgroundImage: 'linear-gradient(to bottom, rgba(0,0,0,0.42), rgba(0,0,0,0))',
+    },
     heroCenter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
     play: {
       width: 80,
@@ -684,7 +715,10 @@ function makeStyles(t: Theme) {
       justifyContent: 'center',
     },
     chipText: { fontFamily: font.heavy, fontSize: 14.5, color: t.label },
-    thumbs: { gap: 10, marginTop: 18, paddingVertical: 3, paddingHorizontal: 1 },
+    // Runs to the screen edges (the sheet's 20pt gutter is put back as padding)
+    // so thumbnails scroll off-screen rather than being cut at the gutter.
+    thumbStrip: { marginHorizontal: -20, marginTop: 18 },
+    thumbs: { gap: 10, paddingVertical: 3, paddingHorizontal: 20 },
     thumbWrap: { borderRadius: 21, borderWidth: 3, borderColor: 'transparent', padding: 2 },
     thumb: { width: 76, height: 76, borderRadius: 16, overflow: 'hidden', backgroundColor: t.photoPlaceholder },
   })

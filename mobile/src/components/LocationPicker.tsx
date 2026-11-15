@@ -7,10 +7,9 @@ import {
   Modal,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { AppleMaps } from 'expo-maps'
 import { reverseGeocode, searchPlaces } from '../api/geocode'
 import { looksLikeMapLink, resolvePlaceLink } from '../api/places'

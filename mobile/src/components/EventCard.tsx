@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from 'react'
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native'
+import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native'
+import { Text } from '@/components/Text'
 import { Image } from 'expo-image'
 import { AppleMaps } from 'expo-maps'
 import type { MediaRef, TimelineEvent } from '@/api/types'
@@ -56,11 +57,26 @@ export function MapThumb({
 }
 
 // White pill over media ("2 photos", "▶ 0:42", a place name).
-export function MediaBadge({ icon, text, left }: { icon: Parameters<typeof Icon>[0]['name']; text: string; left?: boolean }) {
+// `top` puts it in the top corner instead: on a map the bottom-left belongs to
+// the Apple Maps logo and Legal link, which have to stay visible.
+export function MediaBadge({
+  icon,
+  text,
+  left,
+  top,
+}: {
+  icon: Parameters<typeof Icon>[0]['name']
+  text: string
+  left?: boolean
+  top?: boolean
+}) {
+  const t = useTheme()
   return (
-    <View style={[badge.wrap, left ? { left: 9 } : { right: 9 }]}>
-      <Icon name={icon} size={12} color="#1F2A37" weight="bold" />
-      <Text style={badge.text} numberOfLines={1}>
+    <View
+      style={[badge.wrap, { backgroundColor: t.overlay }, left ? { left: 9 } : { right: 9 }, top ? { top: 9 } : { bottom: 9 }]}
+    >
+      <Icon name={icon} size={12} color={t.onOverlay} weight="bold" />
+      <Text allowFontScaling={false} style={[badge.text, { color: t.onOverlay }]} numberOfLines={1}>
         {text}
       </Text>
     </View>
@@ -70,17 +86,15 @@ export function MediaBadge({ icon, text, left }: { icon: Parameters<typeof Icon>
 const badge = StyleSheet.create({
   wrap: {
     position: 'absolute',
-    bottom: 9,
     maxWidth: '80%',
     height: 28,
     paddingHorizontal: 10,
     borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.94)',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
   },
-  text: { fontFamily: font.heavy, fontSize: 12.5, color: '#1F2A37', flexShrink: 1 },
+  text: { fontFamily: font.heavy, fontSize: 12.5, flexShrink: 1 },
 })
 
 // Square thumbnail for a moment: its first photo / video poster, otherwise a
@@ -109,7 +123,7 @@ export function EventThumb({ event, size = 54, radius = 14 }: { event: TimelineE
       : kind === 'map'
         ? { icon: 'mappin' as const, bg: t.secondSoft, fg: t.second }
         : kind === 'doc'
-          ? { icon: 'doc.text' as const, bg: t.dangerSoft, fg: t.danger }
+          ? { icon: 'doc.text' as const, bg: t.docSoft, fg: t.doc }
           : { icon: 'text.alignleft' as const, bg: t.thirdSoft, fg: t.third }
   return (
     <View style={[box, styles.center, { backgroundColor: glyph.bg }]}>
@@ -198,7 +212,7 @@ export function EventCard({
       <View style={s.mat}>
         <View style={[s.media, { height: 140 }]}>
           <MapThumb lat={loc.lat} lng={loc.lng} style={StyleSheet.absoluteFill} />
-          {place ? <MediaBadge icon="mappin" text={place} left /> : null}
+          {place ? <MediaBadge icon="mappin" text={place} left top /> : null}
         </View>
       </View>
     )
@@ -206,8 +220,8 @@ export function EventCard({
     lead = <AudioLead media={audio} s={s} t={t} />
   } else if (kind === 'doc' && pdf) {
     lead = (
-      <View style={[s.player, { backgroundColor: t.dangerSoft }]}>
-        <View style={[s.playBtn, { backgroundColor: t.danger }]}>
+      <View style={[s.player, { backgroundColor: t.docSoft }]}>
+        <View style={[s.playBtn, { backgroundColor: t.doc, paddingLeft: 0 }]}>
           <Icon name="doc.text.fill" size={20} color={t.dark ? t.bg : '#FFFFFF'} />
         </View>
         <Text style={[s.docText]} numberOfLines={1}>
@@ -230,8 +244,30 @@ export function EventCard({
   // photos speak for themselves and a note already shows its words.
   const showDesc = !!event.description && (kind === 'map' || kind === 'audio' || kind === 'doc')
 
+  // One sentence for VoiceOver instead of every fragment on the card. An audio
+  // card stays a group, so its play button can still be reached.
+  const a11yLabel = [
+    event.title,
+    cardDay(event),
+    kindLabel(event),
+    place,
+    names.length ? `with ${joinNames(names).replace('&', 'and')}` : null,
+    thread ? `in ${thread.name}` : null,
+    event.is_owner === false ? 'shared with you' : null,
+  ]
+    .filter(Boolean)
+    .join(', ')
+  const playable = kind === 'audio' && !!audio
+
   return (
-    <Pressable style={({ pressed }) => [s.card, pressed && s.cardPressed]} onPress={onPress}>
+    <Pressable
+      style={({ pressed }) => [s.card, pressed && s.cardPressed]}
+      onPress={onPress}
+      accessible={!playable}
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      accessibilityHint="Opens this moment"
+    >
       {lead}
       <View style={s.text}>
         <Text style={s.title} numberOfLines={2}>
@@ -242,32 +278,33 @@ export function EventCard({
             {event.description}
           </Text>
         ) : null}
+        {/* Each fact is one unit, so a long place drops to its own line
+            instead of being cut to a few characters. */}
         <View style={s.meta}>
           {thread ? (
-            <>
+            <View style={s.metaItem}>
               <View style={[s.dot, { backgroundColor: paletteColor(thread.color, t.dark) }]} />
-              <Text style={s.metaText} numberOfLines={1}>
+              <Text style={[s.metaText, s.metaShrink]} numberOfLines={1}>
                 {thread.name}
               </Text>
-              <Text style={s.metaDim}>·</Text>
-            </>
+            </View>
           ) : null}
-          <Icon name="calendar" size={13} color={t.secondary} />
-          <Text style={s.metaText}>{cardDay(event)}</Text>
+          <View style={s.metaItem}>
+            <Icon name="calendar" size={13} color={t.secondary} />
+            <Text style={s.metaText}>{cardDay(event)}</Text>
+          </View>
           {place && kind !== 'map' ? (
-            <>
-              <Text style={s.metaDim}>·</Text>
+            <View style={s.metaItem}>
               <Icon name="mappin" size={13} color={t.secondary} />
-              <Text style={[s.metaText, { flexShrink: 1 }]} numberOfLines={1}>
+              <Text style={[s.metaText, s.metaShrink]} numberOfLines={1}>
                 {place}
               </Text>
-            </>
+            </View>
           ) : null}
           {event.is_owner === false ? (
-            <>
-              <Text style={s.metaDim}>·</Text>
+            <View style={s.metaItem}>
               <Text style={s.metaText}>Shared</Text>
-            </>
+            </View>
           ) : null}
         </View>
         {names.length ? (
@@ -301,7 +338,13 @@ export function CompactRow({
   const t = useTheme()
   const s = useMemo(() => makeStyles(t), [t])
   return (
-    <Pressable style={({ pressed }) => [s.crow, pressed && s.pressed]} onPress={onPress}>
+    <Pressable
+      style={({ pressed }) => [s.crow, pressed && s.pressed]}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${event.title}, ${cardDay(event)}, ${kindLabel(event)}`}
+      accessibilityHint="Opens this moment"
+    >
       {!first ? <View style={s.crowRule} /> : null}
       <EventThumb event={event} />
       <View style={{ flex: 1, gap: 2 }}>
@@ -360,7 +403,7 @@ function makeStyles(t: Theme) {
       paddingLeft: 3,
     },
     dur: { fontFamily: font.heavy, fontSize: 13.5, color: t.audio, fontVariant: ['tabular-nums'] },
-    docText: { flex: 1, fontFamily: font.heavy, fontSize: 15, color: t.danger },
+    docText: { flex: 1, fontFamily: font.heavy, fontSize: 15, color: t.doc },
     note: {
       marginHorizontal: 9,
       marginTop: 9,
@@ -371,13 +414,14 @@ function makeStyles(t: Theme) {
       backgroundColor: t.thirdSoft,
     },
     quote: { fontFamily: font.serif, fontSize: 40, lineHeight: 40, height: 26, color: t.third },
-    noteText: { fontFamily: font.serifMedium, fontSize: 17, lineHeight: 24, color: t.label },
+    noteText: { fontFamily: font.body, fontSize: 16.5, lineHeight: 24, color: t.body },
     text: { paddingHorizontal: 14, paddingTop: 11, paddingBottom: 14 },
     title: { fontFamily: font.serif, fontSize: 19, lineHeight: 23, color: t.label, marginBottom: 5 },
     desc: { fontFamily: font.body, fontSize: 15.5, lineHeight: 22, color: t.body, marginBottom: 8 },
-    meta: { flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'nowrap' },
+    meta: { flexDirection: 'row', alignItems: 'center', columnGap: 12, rowGap: 3, flexWrap: 'wrap' },
+    metaItem: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '100%' },
+    metaShrink: { flexShrink: 1 },
     metaText: { fontFamily: font.bold, fontSize: 13.5, color: t.secondary },
-    metaDim: { fontFamily: font.bold, fontSize: 13.5, color: t.secondary, opacity: 0.5 },
     dot: { width: 8, height: 8, borderRadius: 4 },
     people: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 9 },
     crow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12, paddingVertical: 9 },

@@ -7,13 +7,13 @@ import {
   Pressable,
   RefreshControl,
   StyleSheet,
-  Text,
   View,
   useWindowDimensions,
   type ListViewToken,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native'
+import { Text } from '@/components/Text'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useRouter } from 'expo-router'
 import { listEventYears, listEvents } from '@/api/events'
@@ -602,7 +602,8 @@ export default function TimelineScreen() {
       case 'year':
         return (
           <View style={s.yearRow}>
-            <View style={[s.rib, { backgroundColor: t[row.season] }]} />
+            {/* Starts behind the pill, so no stub of ribbon shows above it when pinned. */}
+            <View style={[s.rib, { top: 20, backgroundColor: t[row.season] }]} />
             <View style={s.yearPill}>
               <Text style={s.yearText}>{row.year}</Text>
               {row.count != null ? (
@@ -617,7 +618,7 @@ export default function TimelineScreen() {
         return (
           <View style={s.band}>
             <View style={[s.rib, { backgroundColor: t[row.season] }]} />
-            <Text style={[s.season, { color: t[row.season] }]}>{SEASON_LABEL[row.season]}</Text>
+            <Text style={[s.season, { color: t[`${row.season}Ink`] }]}>{SEASON_LABEL[row.season]}</Text>
           </View>
         )
       case 'month':
@@ -953,18 +954,20 @@ function makeStyles(t: Theme) {
       height: 40,
       paddingHorizontal: 16,
       borderRadius: 20,
-      backgroundColor: t.label,
+      // An inverted pill is near-white on the dark page, the brightest thing
+      // on screen; dark mode uses a raised surface instead.
+      backgroundColor: t.dark ? t.surface2 : t.label,
     },
     yearText: {
       fontFamily: font.heavy,
       fontSize: 18,
-      color: t.bg,
+      color: t.dark ? t.label : t.bg,
       fontVariant: ['tabular-nums'],
     },
     yearCount: {
       fontFamily: font.bold,
       fontSize: 12,
-      color: t.bg,
+      color: t.dark ? t.label : t.bg,
       opacity: 0.7,
     },
 

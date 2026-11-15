@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, View } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { createPerson } from '../api/people'
 import type { Person } from '../api/types'
 import { Avatar, FillButton, Icon, TintButton } from '@/components/ui'

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from '@/components/Text'
 import { useRouter } from 'expo-router'
 import { listPeople } from '@/api/people'
 import { listThreads } from '@/api/threads'
 import type { Person, Thread } from '@/api/types'
 import { Avatar, Icon, Skeleton, TintButton } from '@/components/ui'
+import { haptic } from '@/lib/haptics'
 import { useFilterStore, type Filters, type SortBy } from '@/store/filters'
 import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
@@ -37,8 +39,10 @@ export default function FiltersSheet() {
       .catch(() => setPeople([]))
   }, [])
 
-  const toggle = (key: 'threadIds' | 'personIds', id: string) =>
+  const toggle = (key: 'threadIds' | 'personIds', id: string) => {
+    haptic.select()
     setDraft((d) => ({ ...d, [key]: d[key].includes(id) ? d[key].filter((x) => x !== id) : [...d[key], id] }))
+  }
 
   const apply = () => {
     setFilters(draft)
@@ -139,7 +143,10 @@ export default function FiltersSheet() {
               <Pressable
                 key={o.key}
                 style={[s.segItem, on && s.segOn]}
-                onPress={() => setDraft((d) => ({ ...d, sortBy: o.key }))}
+                onPress={() => {
+                  if (!on) haptic.select()
+                  setDraft((d) => ({ ...d, sortBy: o.key }))
+                }}
                 accessibilityRole="radio"
                 accessibilityState={{ checked: on }}
               >

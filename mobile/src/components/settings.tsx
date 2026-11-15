@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, StyleSheet, View } from 'react-native'
+import { Text } from '@/components/Text'
 import { useRouter } from 'expo-router'
 import { FillButton, Icon } from '@/components/ui'
 import type { Thread } from '@/api/types'

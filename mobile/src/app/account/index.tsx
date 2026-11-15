@@ -1,10 +1,12 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { Text } from '@/components/Text'
 import Constants from 'expo-constants'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { listPeople } from '@/api/people'
 import { listThreads } from '@/api/threads'
-import { Avatar, Icon, RowIcon, TintButton } from '@/components/ui'
+import { Avatar, Icon, RowIcon } from '@/components/ui'
+import { haptic } from '@/lib/haptics'
 import { useAppearanceStore, type AppearancePref } from '@/store/appearance'
 import { useAuthStore } from '@/store/auth'
 import { cardShadow, dark, font, light, useTheme, type Theme } from '@/theme'
@@ -68,6 +70,7 @@ export default function AccountScreen() {
   )
 
   const confirmSignOut = () => {
+    haptic.warning()
     Alert.alert('Sign out of Hindsite?', 'Your moments stay safe. You can sign back in with your email.', [
       { text: 'Cancel', style: 'cancel' },
       // The auth guard in _layout swaps the whole tree to /login on its own.
@@ -78,9 +81,18 @@ export default function AccountScreen() {
   return (
     <View style={styles.sheet}>
       <View style={styles.header}>
-        <View style={{ width: 44 }} />
+        <View style={styles.headerSide} />
         <Text style={styles.headerTitle}>Account</Text>
-        <TintButton icon="checkmark" accessibilityLabel="Done" onPress={() => router.back()} />
+        {/* Plain "Done", not the filled checkmark: that one means Save or
+            Apply elsewhere, and nothing here waits to be saved. */}
+        <Pressable
+          style={({ pressed }) => [styles.headerSide, styles.done, pressed && styles.pressed]}
+          onPress={() => router.back()}
+          accessibilityRole="button"
+          hitSlop={8}
+        >
+          <Text style={styles.doneText}>Done</Text>
+        </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={styles.body}>
@@ -127,7 +139,10 @@ export default function AccountScreen() {
                 <Pressable
                   key={m.pref}
                   style={styles.mode}
-                  onPress={() => setPref(m.pref)}
+                  onPress={() => {
+                    if (!on) haptic.select()
+                    setPref(m.pref)
+                  }}
                   accessibilityRole="radio"
                   accessibilityState={{ checked: on }}
                   accessibilityLabel={m.label}
@@ -194,6 +209,9 @@ function makeStyles(t: Theme) {
       paddingBottom: 4,
     },
     headerTitle: { fontFamily: font.heavy, fontSize: 17, color: t.label },
+    headerSide: { width: 64, height: 44 },
+    done: { alignItems: 'flex-end', justifyContent: 'center' },
+    doneText: { fontFamily: font.heavy, fontSize: 17, color: t.tintText },
     body: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 48, gap: 24 },
     card: { backgroundColor: t.card, borderRadius: 24, ...cardShadow(t) },
     profile: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 16, paddingVertical: 14 },

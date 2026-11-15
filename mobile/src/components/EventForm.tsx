@@ -9,10 +9,9 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { useRouter } from 'expo-router'
 import DateTimePicker from '@react-native-community/datetimepicker'
 import { Image } from 'expo-image'
@@ -52,6 +51,7 @@ import {
   Button,
 } from '@/components/ui'
 import { fmtDuration, seedOf } from '@/lib/format'
+import { haptic } from '@/lib/haptics'
 import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
 // Shared create/edit form. `eventId` undefined → create; present → edit (loads
@@ -576,9 +576,11 @@ export default function EventForm({
           media: attached,
         })
       }
+      haptic.success()
       requestRefresh()
       close()
     } catch (e) {
+      haptic.error()
       setError(e instanceof Error ? e.message : 'Failed to save event.')
       setSaving(false)
     }
@@ -586,6 +588,7 @@ export default function EventForm({
 
   function confirmDelete() {
     if (!eventId) return
+    haptic.warning()
     Alert.alert('Delete this moment?', 'This permanently removes it and its photos.', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -729,6 +732,7 @@ export default function EventForm({
   }
 
   function setTime(on: boolean) {
+    haptic.select()
     markDates()
     setTimeOn(on)
     if (!on) {
@@ -744,6 +748,7 @@ export default function EventForm({
   }
 
   function setEnd(on: boolean) {
+    haptic.select()
     markDates()
     setEndOn(on)
     if (on) {
@@ -988,20 +993,25 @@ export default function EventForm({
         {fmtDuration(duration) ? <Text style={styles.tileDur}>{fmtDuration(duration)}</Text> : null}
       </View>
     ) : (
-      <View style={[styles.tileCenter, { backgroundColor: t.dangerSoft }]}>
-        <Icon name="doc.text.fill" size={30} color={t.danger} weight="regular" />
+      <View style={[styles.tileCenter, { backgroundColor: t.docSoft }]}>
+        <Icon name="doc.text.fill" size={30} color={t.doc} weight="regular" />
       </View>
     )
 
   // On a PDF tile showing its first page, so it doesn't pass for a photo.
   const docBadge = (
     <View style={styles.docBadge} pointerEvents="none">
-      <Icon name="doc.text.fill" size={13} color="#FFFFFF" />
+      <Icon name="doc.text.fill" size={13} color={t.dark ? t.bg : '#FFFFFF'} />
     </View>
   )
 
   const mediaStrip = (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.photos}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      style={styles.photoStrip}
+      contentContainerStyle={styles.photos}
+    >
       {serverMedia.map((m) => {
         // A PDF shows its page-1 thumb when it has one, never the PDF itself.
         const uri = m.kind === 'audio' ? null : m.kind === 'pdf' ? (m.thumb_url ?? null) : thumbUriFor(m)
@@ -1073,8 +1083,8 @@ export default function EventForm({
               onPress={addDocument}
               accessibilityLabel="Add a document"
             >
-              <Icon name="doc.text.fill" size={22} color={t.danger} />
-              <Text style={[styles.addTileText, { color: t.danger }]}>Document</Text>
+              <Icon name="doc.text.fill" size={22} color={t.doc} />
+              <Text style={[styles.addTileText, { color: t.doc }]}>Document</Text>
             </Pressable>
           ) : null}
         </>
@@ -1153,8 +1163,8 @@ export default function EventForm({
                   onPress={addDocument}
                   accessibilityRole="button"
                 >
-                  <Icon name="doc.text.fill" size={17} color={t.danger} />
-                  <Text style={[styles.voiceRowText, { color: t.danger }]}>Add a document</Text>
+                  <Icon name="doc.text.fill" size={17} color={t.doc} />
+                  <Text style={[styles.voiceRowText, { color: t.doc }]}>Add a document</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -1296,7 +1306,10 @@ function makeStyles(t: Theme) {
       gap: 8,
     },
     voiceRowText: { fontFamily: font.heavy, fontSize: 15.5, color: t.audio },
-    photos: { gap: 10 },
+    // Runs to the screen edges (the body's 16pt gutter is put back as
+    // padding), so tiles scroll off-screen rather than being cut at the gutter.
+    photoStrip: { marginHorizontal: -16 },
+    photos: { gap: 10, paddingHorizontal: 16 },
     tile: { width: 104, height: 104, borderRadius: 20, overflow: 'hidden', backgroundColor: t.photoPlaceholder },
     addTile: {
       backgroundColor: 'transparent',
@@ -1308,7 +1321,7 @@ function makeStyles(t: Theme) {
       gap: 4,
     },
     voiceTile: { borderColor: t.audio + '66' },
-    docTile: { borderColor: t.danger + '66' },
+    docTile: { borderColor: t.doc + '66' },
     docBadge: {
       position: 'absolute',
       left: 8,
@@ -1318,9 +1331,9 @@ function makeStyles(t: Theme) {
       borderRadius: 13,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: t.danger,
+      backgroundColor: t.doc,
     },
-    docRow: { backgroundColor: t.dangerSoft },
+    docRow: { backgroundColor: t.docSoft },
     addTileText: { fontFamily: font.heavy, fontSize: 13, color: t.tintText },
     tileCenter: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
     tileDur: { fontFamily: font.heavy, fontSize: 12, color: t.audio },

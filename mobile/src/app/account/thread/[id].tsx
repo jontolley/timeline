@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Alert, Pressable, ScrollView, Switch, View } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import {
   createThread,

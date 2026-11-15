@@ -30,16 +30,24 @@ export type Theme = {
   audio: string // audio player and waveform
   audioSoft: string
   waveOff: string
+  doc: string // documents (PDFs); danger stays for delete and errors
+  docSoft: string
   danger: string
   dangerSoft: string
   glass: string // fallback for glass controls when Liquid Glass is unavailable
   overlay: string // badges over photos
+  onOverlay: string
   shadow: boolean // light mode lifts cards with a shadow; dark uses a hairline
   // Time-axis ribbon colours, one per season.
   spring: string
   summer: string
   autumn: string
   winter: string
+  // The same seasons, dark enough to read as text on the page.
+  springInk: string
+  summerInk: string
+  autumnInk: string
+  winterInk: string
   detailBg: string
   detailGroup: string
   detailChip: string
@@ -58,29 +66,36 @@ export const light: Theme = {
   label: '#1F2A37',
   secondary: '#5D6A7A',
   body: '#2A3646',
-  placeholder: '#8794A4',
+  placeholder: '#687585',
   separator: '#D3DBE5',
   chevron: '#9AA6B5',
   tint: '#2C5A85',
   tintText: '#2C5A85',
   onTint: '#FFFFFF',
   primarySoft: '#DAE5F1',
-  second: '#3F7FA0',
+  second: '#2D6B89',
   secondSoft: '#D7E8F1',
-  third: '#6C86B8',
+  third: '#4C669C',
   thirdSoft: '#E1E7F4',
   audio: '#4B5B9E',
   audioSoft: '#E1E4F3',
   waveOff: '#C5CBE6',
+  doc: '#7A6532',
+  docSoft: '#EFE8D4',
   danger: '#B8433A',
   dangerSoft: '#F4DEDB',
   glass: 'rgba(251,252,253,0.82)',
   overlay: 'rgba(255,255,255,0.94)',
+  onOverlay: '#1F2A37',
   shadow: true,
   spring: '#6FB0B8',
   summer: '#3F86C9',
   autumn: '#2C5A85',
   winter: '#9CB3CC',
+  springInk: '#2B7680',
+  summerInk: '#2F6FAE',
+  autumnInk: '#2C5A85',
+  winterInk: '#526E8C',
   detailBg: '#EEF1F5',
   detailGroup: '#FBFCFD',
   detailChip: '#DFE6EE',
@@ -99,7 +114,7 @@ export const dark: Theme = {
   label: '#E6ECF3',
   secondary: '#9AA8B8',
   body: '#CBD5E1',
-  placeholder: '#6B7889',
+  placeholder: '#8390A1',
   separator: '#2F3A47',
   chevron: '#4F5B6A',
   tint: '#7FAEDB',
@@ -113,15 +128,22 @@ export const dark: Theme = {
   audio: '#9AA6E6',
   audioSoft: '#272D4A',
   waveOff: '#343B5E',
+  doc: '#D2C17E',
+  docSoft: '#332E1E',
   danger: '#F08A80',
   dangerSoft: '#3A2422',
   glass: 'rgba(27,35,45,0.82)',
-  overlay: 'rgba(255,255,255,0.94)',
+  overlay: 'rgba(18,24,32,0.78)',
+  onOverlay: '#E6ECF3',
   shadow: false,
   spring: '#8CC8CF',
   summer: '#6FA8DE',
   autumn: '#4F7FB0',
   winter: '#B8C8DA',
+  springInk: '#8CC8CF',
+  summerInk: '#6FA8DE',
+  autumnInk: '#6FA0D0',
+  winterInk: '#B8C8DA',
   detailBg: '#121820',
   detailGroup: '#1B232D',
   detailChip: '#26303C',

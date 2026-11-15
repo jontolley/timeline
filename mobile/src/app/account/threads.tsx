@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, Pressable, ScrollView, Switch, Text, View } from 'react-native'
+import { ActivityIndicator, Alert, Pressable, ScrollView, Switch, View } from 'react-native'
+import { Text } from '@/components/Text'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { listThreads, setSubscriptionVisible } from '@/api/threads'
 import type { Thread } from '@/api/types'

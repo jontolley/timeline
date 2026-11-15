@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Alert, Linking, Pressable, StyleSheet, View } from 'react-native'
+import { Text } from '@/components/Text'
 import {
   RecordingPresets,
   requestRecordingPermissionsAsync,

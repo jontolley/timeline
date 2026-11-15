@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
@@ -7,16 +7,22 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useAuthStore } from '@/store/auth'
 import { Icon } from '@/components/ui'
+import { haptic } from '@/lib/haptics'
 import { cardShadow, font, useTheme, type Theme } from '@/theme'
 
 type Step = 'email' | 'code'
+
+const CODE_LENGTH = 6
+// How long before another code can be asked for. Matches the backend's
+// LOGIN_CODE_RESEND_INTERVAL_SECONDS: it silently ignores a request made any
+// sooner, so a shorter wait here would say "We sent a new code" when it hadn't.
+const RESEND_SECONDS = 60
 
 export default function LoginScreen() {
   const sendCode = useAuthStore((s) => s.sendCode)
@@ -31,6 +37,20 @@ export default function LoginScreen() {
   const [busy, setBusy] = useState(false)
   const [googleBusy, setGoogleBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Seconds until "Send a new code" unlocks; 0 = ready.
+  const [resendIn, setResendIn] = useState(0)
+  const [resent, setResent] = useState(false)
+
+  useEffect(() => {
+    if (resendIn <= 0) return
+    const timer = setTimeout(() => setResendIn((n) => n - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [resendIn])
+
+  function fail(e: unknown) {
+    haptic.error()
+    setError(e instanceof Error ? e.message : 'Something went wrong.')
+  }
 
   async function onSendCode() {
     setError(null)
@@ -42,26 +62,53 @@ export default function LoginScreen() {
     try {
       await sendCode(email)
       setStep('code')
+      setResent(false)
+      setResendIn(RESEND_SECONDS)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Something went wrong.')
+      fail(e)
     } finally {
       setBusy(false)
     }
   }
 
-  async function onVerify() {
+  async function onVerify(value = code) {
     setError(null)
-    if (code.trim().length < 4) {
-      setError('Enter the code from your email.')
+    if (value.trim().length < CODE_LENGTH) {
+      setError('Enter the 6-digit code from your email.')
       return
     }
     setBusy(true)
     try {
       // On success the auth store flips to 'authed' and the _layout guard
       // redirects into the tabs — no manual navigation needed here.
-      await verifyCode(email, code)
+      await verifyCode(email, value)
+      haptic.success()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Something went wrong.')
+      fail(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Typing clears a stale error; the last digit signs in without a tap.
+  function onCodeChange(value: string) {
+    const digits = value.replace(/\D/g, '').slice(0, CODE_LENGTH)
+    setCode(digits)
+    setError(null)
+    if (digits.length === CODE_LENGTH && !busy) void onVerify(digits)
+  }
+
+  async function onResend() {
+    if (resendIn > 0 || busy) return
+    setError(null)
+    setBusy(true)
+    try {
+      await sendCode(email)
+      setCode('')
+      setResent(true)
+      setResendIn(RESEND_SECONDS)
+    } catch (e) {
+      fail(e)
     } finally {
       setBusy(false)
     }
@@ -75,7 +122,7 @@ export default function LoginScreen() {
       // over; backing out of the browser sheet just leaves us here.
       await signInWithGoogle()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Something went wrong.')
+      fail(e)
     } finally {
       setGoogleBusy(false)
     }
@@ -100,7 +147,10 @@ export default function LoginScreen() {
                 <TextInput
                   style={styles.input}
                   value={email}
-                  onChangeText={setEmail}
+                  onChangeText={(v) => {
+                    setEmail(v)
+                    setError(null)
+                  }}
                   placeholder="you@example.com"
                   placeholderTextColor={t.placeholder}
                   autoCapitalize="none"
@@ -115,9 +165,15 @@ export default function LoginScreen() {
                   accessibilityLabel="Email"
                 />
               </View>
+              {error ? (
+                <Text style={styles.error} accessibilityLiveRegion="polite" accessibilityRole="alert">
+                  {error}
+                </Text>
+              ) : null}
               <Pressable
                 style={({ pressed }) => [styles.button, (busy || pressed) && styles.buttonDim]}
                 onPress={onSendCode}
+                accessibilityRole="button"
                 disabled={busy || googleBusy}
               >
                 {busy ? <ActivityIndicator color={t.onTint} /> : <Text style={styles.buttonText}>Continue</Text>}
@@ -143,7 +199,6 @@ export default function LoginScreen() {
                   </>
                 )}
               </Pressable>
-              {error ? <Text style={styles.error}>{error}</Text> : null}
               <Text style={styles.footnote}>
                 <Text style={styles.footLink} onPress={() => void Linking.openURL('https://hindsite.app/privacy')}>
                   Privacy Policy
@@ -161,7 +216,7 @@ export default function LoginScreen() {
                 <TextInput
                   style={[styles.input, styles.codeInput]}
                   value={code}
-                  onChangeText={setCode}
+                  onChangeText={onCodeChange}
                   placeholder="123456"
                   placeholderTextColor={t.placeholder}
                   keyboardType="number-pad"
@@ -170,31 +225,52 @@ export default function LoginScreen() {
                   autoComplete="one-time-code"
                   autoFocus
                   editable={!busy}
-                  maxLength={6}
-                  onSubmitEditing={onVerify}
+                  maxLength={CODE_LENGTH}
+                  onSubmitEditing={() => void onVerify()}
                   returnKeyType="go"
                   accessibilityLabel="Code"
                 />
               </View>
+              {error ? (
+                <Text style={styles.error} accessibilityLiveRegion="polite" accessibilityRole="alert">
+                  {error}
+                </Text>
+              ) : resent ? (
+                <Text style={styles.footnote}>We sent a new code.</Text>
+              ) : null}
               <Pressable
                 style={({ pressed }) => [styles.button, (busy || pressed) && styles.buttonDim]}
-                onPress={onVerify}
+                onPress={() => void onVerify()}
                 disabled={busy}
+                accessibilityRole="button"
               >
                 {busy ? <ActivityIndicator color={t.onTint} /> : <Text style={styles.buttonText}>Sign in</Text>}
               </Pressable>
-              {error ? <Text style={styles.error}>{error}</Text> : null}
-              <Pressable
-                onPress={() => {
-                  setStep('email')
-                  setCode('')
-                  setError(null)
-                }}
-                disabled={busy}
-                hitSlop={8}
-              >
-                <Text style={styles.link}>Use a different email</Text>
-              </Pressable>
+              <View style={styles.codeLinks}>
+                <Pressable
+                  onPress={() => void onResend()}
+                  disabled={busy || resendIn > 0}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.link, resendIn > 0 && styles.linkOff]}>
+                    {resendIn > 0 ? `Send a new code in ${resendIn}s` : 'Send a new code'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setStep('email')
+                    setCode('')
+                    setError(null)
+                    setResent(false)
+                  }}
+                  disabled={busy}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.link}>Use a different email</Text>
+                </Pressable>
+              </View>
             </>
           )}
         </View>
@@ -265,7 +341,9 @@ function makeStyles(t: Theme) {
     googleText: { color: t.label, fontFamily: font.heavy, fontSize: 17 },
     footnote: { fontFamily: font.semibold, fontSize: 13.5, lineHeight: 19, color: t.secondary, textAlign: 'center' },
     footLink: { color: t.tintText, fontFamily: font.heavy },
-    link: { color: t.tintText, textAlign: 'center', fontFamily: font.heavy, fontSize: 16, marginTop: 6 },
+    codeLinks: { alignItems: 'center', gap: 14, marginTop: 8 },
+    link: { color: t.tintText, textAlign: 'center', fontFamily: font.heavy, fontSize: 16 },
+    linkOff: { color: t.secondary, fontFamily: font.semibold, fontVariant: ['tabular-nums'] },
     codeTitle: { fontFamily: font.serif, fontSize: 28, color: t.label, textAlign: 'center' },
     hint: {
       fontFamily: font.semibold,

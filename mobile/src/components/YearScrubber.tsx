@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type ComponentRef } from 'react'
-import { PanResponder, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native'
+import { PanResponder, StyleSheet, View, type GestureResponderEvent } from 'react-native'
+import { Text } from '@/components/Text'
 import * as Haptics from 'expo-haptics'
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect'
 import { font, useTheme, type Theme } from '@/theme'
@@ -90,7 +91,7 @@ export default function YearScrubber({
     return (
       <View key={y} style={s.item}>
         {visible ? (
-          <Text style={[s.label, dragging && s.labelWide, on && s.labelOn]}>
+          <Text allowFontScaling={false} style={[s.label, dragging && s.labelWide, on && s.labelOn]}>
             {dragging ? y : `’${String(y).slice(2)}`}
           </Text>
         ) : null}
@@ -139,7 +140,9 @@ export default function YearScrubber({
             },
           ]}
         >
-          <Text style={s.loupeText}>{shown}</Text>
+          <Text allowFontScaling={false} style={s.loupeText}>
+            {shown}
+          </Text>
           <View style={s.loupeArrow} />
         </View>
       ) : null}
@@ -161,7 +164,7 @@ function makeStyles(t: Theme) {
     },
     wrapWide: { width: 62, borderRadius: 22, overflow: 'hidden', paddingVertical: 10, paddingRight: 10, right: 4 },
     item: { flexDirection: 'row', alignItems: 'center', gap: 3, minHeight: 10 },
-    label: { fontFamily: font.heavy, fontSize: 10.5, color: t.secondary, fontVariant: ['tabular-nums'] },
+    label: { fontFamily: font.heavy, fontSize: 11, color: t.secondary, fontVariant: ['tabular-nums'] },
     labelWide: { fontSize: 12 },
     labelOn: { color: t.tintText },
     tick: { width: 5, height: 2, borderRadius: 1, backgroundColor: t.secondary, opacity: 0.6 },

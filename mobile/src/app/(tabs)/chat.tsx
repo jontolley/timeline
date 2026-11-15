@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  AccessibilityInfo,
   Animated,
   FlatList,
   KeyboardAvoidingView,
@@ -8,10 +7,9 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   View,
 } from 'react-native'
+import { Text, TextInput } from '@/components/Text'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { Image } from 'expo-image'
 import { useRouter } from 'expo-router'
@@ -27,8 +25,9 @@ import type { TimelineEvent } from '@/api/types'
 import { useTimelineSignal } from '@/store/timeline'
 import { EventThumb } from '@/components/EventCard'
 import Markdown from '@/components/Markdown'
-import { Button, EmptyState, GlassButton, Icon, TintButton } from '@/components/ui'
+import { Button, EmptyState, GlassButton, Icon, TintButton, useReduceMotion } from '@/components/ui'
 import { cardDay } from '@/lib/format'
+import { haptic } from '@/lib/haptics'
 import { cardShadow, font, useTheme, type Theme } from '@/theme'
 
 // Mirrors the web ChatView: assistant turns can carry a pending-edit card (the
@@ -134,17 +133,18 @@ export default function ChatScreen() {
     const assistantId = nextId()
     setMessages([...history, { id: assistantId, role: 'assistant', content: '' }])
     setStreaming(true)
+    // Sources arrive before the answer's first word. Held back until the
+    // answer has finished, so the cards don't appear under half a sentence
+    // and then get pushed down the screen as the rest streams in.
+    let sources: { titles: string[]; items: SourceItem[] } | null = null
     try {
       await streamChat(
         toApiMessages(history),
         null,
         {
-          onSources: (titles, items) =>
-            patch(assistantId, (m) => ({
-              ...m,
-              sources: titles.filter(Boolean).slice(0, 3),
-              sourceItems: items.slice(0, 3),
-            })),
+          onSources: (titles, items) => {
+            sources = { titles: titles.filter(Boolean).slice(0, 3), items: items.slice(0, 3) }
+          },
           onToken: (chunk) => patch(assistantId, (m) => ({ ...m, content: m.content + chunk })),
           onPendingEdit: (data) => patch(assistantId, (m) => ({ ...m, pendingEdit: { ...data, status: 'open' } })),
           onEventCreated: (event) => {
@@ -158,6 +158,8 @@ export default function ChatScreen() {
         },
         action,
       )
+      const found = sources as { titles: string[]; items: SourceItem[] } | null
+      if (found) patch(assistantId, (m) => ({ ...m, sources: found.titles, sourceItems: found.items }))
     } catch (e) {
       patch(assistantId, (m) => ({
         ...m,
@@ -171,6 +173,7 @@ export default function ChatScreen() {
   function send(raw = input) {
     const text = raw.trim()
     if (!text || streaming) return
+    haptic.tap()
     setInput('')
     void run([...messages, { id: nextId(), role: 'user', content: text }])
   }
@@ -247,7 +250,7 @@ export default function ChatScreen() {
         : item.kind === 'place'
           ? { icon: 'mappin' as const, bg: t.secondSoft, fg: t.second }
           : item.kind === 'pdf'
-            ? { icon: 'doc.text' as const, bg: t.dangerSoft, fg: t.danger }
+            ? { icon: 'doc.text' as const, bg: t.docSoft, fg: t.doc }
             : { icon: 'text.alignleft' as const, bg: t.thirdSoft, fg: t.third }
     return (
       <View style={[styles.lthumb, styles.center, { backgroundColor: g.bg }]}>
@@ -440,10 +443,7 @@ export default function ChatScreen() {
 // Reduce Motion).
 function ThinkingDots({ color }: { color: string }) {
   const anims = useRef([0, 1, 2].map(() => new Animated.Value(0.35))).current
-  const [reduce, setReduce] = useState(false)
-  useEffect(() => {
-    void AccessibilityInfo.isReduceMotionEnabled().then(setReduce)
-  }, [])
+  const reduce = useReduceMotion()
   useEffect(() => {
     if (reduce) return
     const loop = Animated.loop(

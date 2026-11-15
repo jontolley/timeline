@@ -5,12 +5,12 @@ import {
   Animated,
   Pressable,
   StyleSheet,
-  Text,
   View,
   type DimensionValue,
   type StyleProp,
   type ViewStyle,
 } from 'react-native'
+import { Text } from '@/components/Text'
 import { SymbolView, type SFSymbol } from 'expo-symbols'
 import { GlassView, isLiquidGlassAvailable } from 'expo-glass-effect'
 import { avatarColor, font, initials, useTheme, type Theme } from '@/theme'
@@ -59,7 +59,9 @@ export function GlassButton({
 }) {
   const t = useTheme()
   // Liquid Glass adapts to what's behind it, so its ink stays the label color;
-  // only the fallback's dark scrim needs white.
+  // only the fallback's dark scrim needs white. Over a photo the glass is
+  // tinted with the page's own glass colour: left alone it goes dark over a
+  // dark photo and the label-coloured glyph disappears into it.
   const ink = onPhoto && !GLASS ? '#FFFFFF' : t.label
   const shape = label
     ? { height: size, paddingHorizontal: 18, borderRadius: size / 2 }
@@ -78,7 +80,7 @@ export function GlassButton({
       style={({ pressed }) => [pressed && !GLASS && styles.pressed, disabled && styles.disabled, style]}
     >
       {GLASS ? (
-        <GlassView isInteractive style={[shape, styles.center]}>
+        <GlassView isInteractive tintColor={onPhoto ? t.glass : undefined} style={[shape, styles.center]}>
           {content}
         </GlassView>
       ) : (
@@ -213,7 +215,7 @@ export function Button({
   )
 }
 
-export type Tone = 'primary' | 'second' | 'third' | 'audio' | 'neutral' | 'danger'
+export type Tone = 'primary' | 'second' | 'third' | 'audio' | 'doc' | 'neutral' | 'danger'
 
 export function toneColors(t: Theme, tone: Tone): { bg: string; fg: string } {
   switch (tone) {
@@ -223,6 +225,8 @@ export function toneColors(t: Theme, tone: Tone): { bg: string; fg: string } {
       return { bg: t.thirdSoft, fg: t.third }
     case 'audio':
       return { bg: t.audioSoft, fg: t.audio }
+    case 'doc':
+      return { bg: t.docSoft, fg: t.doc }
     case 'neutral':
       return { bg: t.surface2, fg: t.secondary }
     case 'danger':
@@ -272,7 +276,10 @@ export function Avatar({
         style,
       ]}
     >
-      <Text style={{ fontFamily: font.heavy, fontSize: Math.round(size * 0.4), color: t.dark ? '#0D1B2A' : '#FFFFFF' }}>
+      <Text
+        allowFontScaling={false}
+        style={{ fontFamily: font.heavy, fontSize: Math.round(size * 0.4), color: t.dark ? '#0D1B2A' : '#FFFFFF' }}
+      >
         {initials(name).slice(0, size < 30 ? 1 : 2)}
       </Text>
     </View>
@@ -337,7 +344,8 @@ export function Waveform({
   )
 }
 
-function useReduceMotion(): boolean {
+// Follows the system Reduce Motion setting, including changes while the app is open.
+export function useReduceMotion(): boolean {
   const [reduce, setReduce] = useState(false)
   useEffect(() => {
     void AccessibilityInfo.isReduceMotionEnabled().then(setReduce)
