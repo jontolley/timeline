@@ -25,7 +25,7 @@ import PhotoViewer from '@/components/PhotoViewer'
 import { Avatar, Button, EmptyState, GlassButton, Icon, RowIcon, Skeleton, Waveform } from '@/components/ui'
 import { asLoc, fmtDuration, seedOf, type Loc } from '@/lib/format'
 import { useRecordingPlayer } from '@/lib/useRecordingPlayer'
-import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
+import { PHOTO_FOCUS, cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
 // Read-only event detail. Tapping a timeline card lands here (push/card); the
 // "Edit" action pushes the shared EventForm at /event/:id/edit as a modal. On
@@ -431,7 +431,7 @@ export default function EventDetailScreen() {
                     accessibilityLabel={m.kind === 'video' ? 'Play video' : `Photo ${i + 1} of ${visual.length}`}
                   >
                     {s ? (
-                      <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+                      <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} transition={150} />
                     ) : null}
                     {m.kind === 'video' ? (
                       <View style={styles.heroCenter}>
@@ -531,7 +531,7 @@ export default function EventDetailScreen() {
                     accessibilityLabel={`Show photo ${i + 1}`}
                   >
                     <View style={styles.thumb}>
-                      {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" /> : null}
+                      {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} /> : null}
                     </View>
                   </Pressable>
                 )

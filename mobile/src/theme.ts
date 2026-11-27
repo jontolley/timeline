@@ -180,6 +180,13 @@ export const font = {
 
 // Cards lift off the page with a soft shadow in light mode; in dark mode a
 // hairline border does that job instead.
+// Where a cropped photo (contentFit="cover") is aimed: a quarter of the way
+// down rather than dead centre, like CSS `object-position: 50% 25%`. A tall
+// photo filling a wide box loses its top and bottom; faces sit in the upper
+// third far more often than the lower, so this keeps them in frame without
+// pinning to the very top edge.
+export const PHOTO_FOCUS = { top: '25%', left: '50%' } as const
+
 export function cardShadow(t: Theme) {
   return t.shadow
     ? {

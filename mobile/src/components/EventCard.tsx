@@ -19,7 +19,7 @@ import {
 } from '@/lib/format'
 import { AvatarStack, Icon, Waveform } from '@/components/ui'
 import { useRecordingPlayer } from '@/lib/useRecordingPlayer'
-import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
+import { PHOTO_FOCUS, cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
 // The timeline's "mat" cards — one look per kind of moment (photos, video, a
 // place, audio, a note) — plus the compact row used for search results,
@@ -108,7 +108,7 @@ export function EventThumb({ event, size = 54, radius = 14 }: { event: TimelineE
     const s = thumbSource(m)
     return (
       <View style={[box, { backgroundColor: t.surface2 }]}>
-        {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={m.key} /> : null}
+        {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} recyclingKey={m.key} /> : null}
         {kind === 'video' ? (
           <View style={[StyleSheet.absoluteFill, styles.center]}>
             <Icon name="play.fill" size={size * 0.32} color="#FFFFFF" />
@@ -190,7 +190,7 @@ export function EventCard({
       <View style={s.mat}>
         <View style={s.media}>
           {cover ? (
-            <Image source={cover} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} recyclingKey={event._id} />
+            <Image source={cover} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} transition={150} recyclingKey={event._id} />
           ) : null}
           {kind === 'video' ? (
             <View style={[StyleSheet.absoluteFill, styles.center]}>

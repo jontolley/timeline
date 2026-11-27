@@ -52,7 +52,7 @@ import {
 } from '@/components/ui'
 import { fmtDuration, seedOf } from '@/lib/format'
 import { haptic } from '@/lib/haptics'
-import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
+import { PHOTO_FOCUS, cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
 // Shared create/edit form. `eventId` undefined → create; present → edit (loads
 // the event, supports delete, and manages media through the dedicated attach/
@@ -1018,7 +1018,7 @@ export default function EventForm({
         return (
           <View key={m.key} style={styles.tile}>
             {uri ? (
-              <Image source={{ uri, cacheKey: `${m.key}:thumb` }} style={StyleSheet.absoluteFill} contentFit="cover" />
+              <Image source={{ uri, cacheKey: `${m.key}:thumb` }} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} />
             ) : m.kind === 'audio' || m.kind === 'pdf' ? (
               glyphTile(m.kind, m.duration_seconds, seedOf(m.key))
             ) : null}
@@ -1037,7 +1037,7 @@ export default function EventForm({
           {m.isAudio ? glyphTile('audio', m.durationSeconds, seedOf(m.localUri)) : null}
           {m.isPdf && !m.previewUri ? glyphTile('pdf') : null}
           {m.previewUri ? (
-            <Image source={{ uri: m.previewUri }} style={StyleSheet.absoluteFill} contentFit="cover" />
+            <Image source={{ uri: m.previewUri }} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} />
           ) : null}
           {m.isPdf && m.previewUri ? docBadge : null}
           {m.isVideo && m.status === 'done' ? (
