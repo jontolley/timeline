@@ -20,7 +20,7 @@ import { listEventYears, listEvents } from '@/api/events'
 import { listPeople } from '@/api/people'
 import { listThreads } from '@/api/threads'
 import type { Person, Thread, TimelineEvent, YearCount } from '@/api/types'
-import { CompactRow, EventCard } from '@/components/EventCard'
+import { EventCard } from '@/components/EventCard'
 import { Avatar, Button, EmptyState, GlassButton, Icon, Skeleton, TintButton } from '@/components/ui'
 import YearScrubber from '@/components/YearScrubber'
 import { gapLabel, monthKey, monthName, peopleNames, todayLabel } from '@/lib/format'
@@ -34,8 +34,6 @@ const PAGE_SIZE = 30
 // device show up, and well inside the 1h life of the signed media URLs the
 // page carries.
 const YEAR_CACHE_MS = 10 * 60 * 1000
-// A month with this many moments is drawn as one compact card of rows.
-const BUSY_MONTH = 6
 
 // The axis: a 4pt ribbon at x 22–26 runs down the left edge, coloured by
 // season; cards sit to its right with a ring dot on the ribbon.
@@ -70,7 +68,6 @@ type Row =
       season: Season
       now: boolean
     }
-  | { kind: 'group'; key: string; events: TimelineEvent[]; season: Season }
   | { kind: 'gap'; key: string; label: string }
 
 function toRows(
@@ -89,7 +86,7 @@ function toRows(
     : events.length
       ? [{ kind: 'edge', key: 'edge' }]
       : []
-  // Bucket by month first, so busy months can be grouped and counted.
+  // Bucket by month first, so each month's header can carry its count.
   const months: { key: string; events: TimelineEvent[] }[] = []
   for (const ev of events) {
     const k = monthKey(sortDateOf(ev, sortBy))
@@ -132,25 +129,15 @@ function toRows(
       season: sea,
       year: y,
     })
-    if (m.events.length >= BUSY_MONTH) {
+    for (const ev of m.events) {
       out.push({
-        kind: 'group',
-        key: `c-${m.key}`,
-        events: m.events,
+        kind: 'event',
+        key: ev._id,
+        event: ev,
         season: sea,
+        now: first && withToday,
       })
       first = false
-    } else {
-      for (const ev of m.events) {
-        out.push({
-          kind: 'event',
-          key: ev._id,
-          event: ev,
-          season: sea,
-          now: first && withToday,
-        })
-        first = false
-      }
     }
     prevKey = m.key
   }
@@ -160,7 +147,6 @@ function toRows(
 function rowYear(row: Row, sortBy: SortBy): number | null {
   if (row.kind === 'year' || row.kind === 'month') return row.year
   if (row.kind === 'event') return Number(sortDateOf(row.event, sortBy).slice(0, 4))
-  if (row.kind === 'group') return Number(sortDateOf(row.events[0], sortBy).slice(0, 4))
   return null
 }
 
@@ -627,10 +613,7 @@ export default function TimelineScreen() {
             <View style={[s.rib, { backgroundColor: t[row.season] }]} />
             <Text style={s.month}>{row.title}</Text>
             {row.count >= 2 ? (
-              <Text style={s.monthCount}>
-                {row.count} moments
-                {row.count >= BUSY_MONTH ? ' · busy month' : ''}
-              </Text>
+              <Text style={s.monthCount}>{row.count} moments</Text>
             ) : null}
           </View>
         )
@@ -649,20 +632,6 @@ export default function TimelineScreen() {
           </View>
         )
       }
-      case 'group':
-        return (
-          <View style={[s.band, s.eventRow, showScrubber && s.withScrubber]}>
-            <View style={[s.rib, { backgroundColor: t[row.season] }]} />
-            <View style={s.group}>
-              {row.events.map((ev, i) => (
-                <View key={ev._id}>
-                  <View style={[s.smallDot, { backgroundColor: t[row.season] }]} />
-                  <CompactRow event={ev} first={i === 0} onPress={() => openEvent(ev._id)} />
-                </View>
-              ))}
-            </View>
-          </View>
-        )
       case 'gap':
         return (
           <View style={s.gap}>
@@ -993,18 +962,6 @@ function makeStyles(t: Theme) {
       borderWidth: 4,
       backgroundColor: t.bg,
       zIndex: 2,
-    },
-    group: { backgroundColor: t.card, borderRadius: 22, ...cardShadow(t) },
-    smallDot: {
-      position: 'absolute',
-      left: AXIS_X - 5 - CONTENT_X,
-      top: '50%',
-      marginTop: -7,
-      width: 14,
-      height: 14,
-      borderRadius: 7,
-      borderWidth: 3,
-      borderColor: t.bg,
     },
 
     gap: { paddingLeft: CONTENT_X, paddingTop: 12, paddingBottom: 18 },

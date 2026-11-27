@@ -22,8 +22,8 @@ import { useRecordingPlayer } from '@/lib/useRecordingPlayer'
 import { cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
 
 // The timeline's "mat" cards — one look per kind of moment (photos, video, a
-// place, audio, a note) — plus the compact row used for busy months and
-// search results, and the small square thumbnail they share.
+// place, audio, a note) — plus the compact row used for search results,
+// and the small square thumbnail they share.
 
 const MAP_ZOOM = 12
 // expo-maps doesn't export the emphasis enum at runtime; this is its MUTED value.
@@ -320,7 +320,7 @@ export function EventCard({
   )
 }
 
-// One line of a busy month's grouped card, or a search result.
+// One line of search results.
 export function CompactRow({
   event,
   onPress,
