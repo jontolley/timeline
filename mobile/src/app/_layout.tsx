@@ -21,6 +21,12 @@ void SplashScreen.preventAutoHideAsync()
 // Retry instead of crashing — in Release builds an uncaught JS error aborts.
 export { ErrorBoundary } from 'expo-router'
 
+// Keep the Timeline under any screen opened straight from a link. A share from
+// Photos cold-starts the app on /event/new; without an anchor that modal is the
+// stack's only screen, so it renders full-screen instead of as a sheet and its
+// header (Cancel / Save) sits under the status bar where it can't be tapped.
+export const unstable_settings = { anchor: '(tabs)' }
+
 // Root layout = the auth gate. `init()` runs once on launch; after that the
 // Stack.Protected guards keep the route tree in sync with auth status: anon
 // users can only reach /login, and authed users can't sit on it. When a guard
