@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react'
 import {
+  Animated,
   FlatList,
   Modal,
   Pressable,
@@ -16,14 +17,26 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { StatusBar } from 'expo-status-bar'
 import { Image } from 'expo-image'
 import { useVideoPlayer, VideoView } from 'expo-video'
+import * as ScreenOrientation from 'expo-screen-orientation'
 import type { MediaRef } from '@/api/types'
 import { Icon } from '@/components/ui'
 import { font } from '@/theme'
 
 // Full-screen photo viewer, Photos-app style: swipe left/right between items,
-// pinch to zoom, double-tap to zoom in/out, single tap to show/hide the chrome.
+// pinch to zoom, double-tap to zoom in/out, single tap to show/hide the chrome,
+// swipe down to close (the photo follows the finger and the page behind shows
+// through). The app is portrait-only except while this is open, so the viewer
+// turns with the phone.
 // Videos play in place (expo-video, native controls) while their page is the
-// one on screen, and pause when swiped away.
+// one on screen, and pause when swiped away. A video opened straight from the
+// moment goes into the native full-screen player (AVPlayerViewController:
+// rotates, swipe down to close), and closing that closes the viewer too.
+//
+// Swipe-to-close is the page's own vertical bounce: at 1× each page can bounce
+// vertically (alwaysBounceVertical), the pull-down offset drives the fade, and
+// letting go far or fast enough closes. Being native, it hands off cleanly to
+// the horizontal pager — a scroll view only takes a drag along an axis it can
+// move on.
 //
 // Each page is a native zoomable ScrollView (UIScrollView maximumZoomScale)
 // nested inside a horizontal paging FlatList — Apple's PhotoScroller pattern,
@@ -34,6 +47,46 @@ const MAX_ZOOM = 4
 const DOUBLE_TAP_MS = 250
 const DOUBLE_TAP_ZOOM = 2.5
 const GESTURE_GRACE_MS = 300
+// Pull-down distance (pt) that closes on release, or a shorter pull that's
+// flicked: iOS reports drag velocity in pt/ms, negative when pulling down.
+const DISMISS_DISTANCE = 90
+const DISMISS_FLICK_DISTANCE = 20
+const DISMISS_FLICK_VELOCITY = -0.6
+
+type DismissProps = {
+  onDrag: (pull: number) => void
+  onDismiss: () => void
+}
+
+// Scroll handlers that turn a page's pull-down bounce into swipe-to-close.
+// `zoomed` says whether the page is zoomed in, when a vertical drag pans the
+// photo instead. Only a finger drag (and its bounce back) counts: a rotation
+// also moves the offset, and that mustn't fade the viewer.
+function useDismissDrag({ onDrag, onDismiss }: DismissProps, zoomed: () => boolean) {
+  const tracking = useRef(false)
+  const dragging = useRef(false)
+  return {
+    alwaysBounceVertical: true,
+    onStart: () => {
+      tracking.current = true
+      dragging.current = true
+    },
+    onPull: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (!tracking.current) return
+      const y = e.nativeEvent.contentOffset.y
+      onDrag(!zoomed() && y < 0 ? -y : 0)
+      // Bounced back after letting go: the pull is over.
+      if (!dragging.current && y >= -0.5) tracking.current = false
+    },
+    onRelease: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      dragging.current = false
+      if (zoomed()) return
+      const y = e.nativeEvent.contentOffset.y
+      const v = e.nativeEvent.velocity?.y ?? 0
+      if (y < -DISMISS_DISTANCE || (y < -DISMISS_FLICK_DISTANCE && v < DISMISS_FLICK_VELOCITY)) onDismiss()
+    },
+  }
+}
 
 type ZoomRef = ComponentRef<typeof ScrollView> & {
   scrollResponderZoomTo?: (rect: { x: number; y: number; width: number; height: number; animated?: boolean }) => void
@@ -52,13 +105,14 @@ function ZoomPage({
   height,
   register,
   onSingleTap,
+  ...dismiss
 }: {
   item: MediaRef
   width: number
   height: number
   register: (ref: ZoomRef | null) => void
   onSingleTap: () => void
-}) {
+} & DismissProps) {
   const ref = useRef<ZoomRef | null>(null)
   const scale = useRef(1)
   const lastTap = useRef(0)
@@ -67,11 +121,13 @@ function ZoomPage({
   const lastGesture = useRef(0)
   const singleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const src = fullSource(item)
+  const drag = useDismissDrag(dismiss, () => scale.current > 1.01)
 
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const z = e.nativeEvent.zoomScale ?? 1
     if (Math.abs(z - scale.current) > 0.001) lastGesture.current = Date.now()
     scale.current = z
+    drag.onPull(e)
   }
   const markGesture = () => {
     lastGesture.current = Date.now()
@@ -113,12 +169,19 @@ function ZoomPage({
       minimumZoomScale={1}
       bouncesZoom
       centerContent
+      alwaysBounceVertical={drag.alwaysBounceVertical}
       showsHorizontalScrollIndicator={false}
       showsVerticalScrollIndicator={false}
-      scrollEventThrottle={32}
+      scrollEventThrottle={16}
       onScroll={onScroll}
-      onScrollBeginDrag={markGesture}
-      onScrollEndDrag={markGesture}
+      onScrollBeginDrag={() => {
+        markGesture()
+        drag.onStart()
+      }}
+      onScrollEndDrag={(e) => {
+        markGesture()
+        drag.onRelease(e)
+      }}
     >
       <Pressable onPress={onPress} style={{ width, height }} accessibilityLabel="Photo">
         {src ? <Image source={src} style={{ width, height }} contentFit="contain" /> : null}
@@ -127,29 +190,76 @@ function ZoomPage({
   )
 }
 
-function VideoPage({ item, width, height, active }: { item: MediaRef; width: number; height: number; active: boolean }) {
+function VideoPage({
+  item,
+  width,
+  height,
+  active,
+  fullscreen,
+  onFullscreenExit,
+  ...dismiss
+}: {
+  item: MediaRef
+  width: number
+  height: number
+  active: boolean
+  // Open straight into the native full-screen player.
+  fullscreen: boolean
+  onFullscreenExit: () => void
+} & DismissProps) {
   const insets = useSafeAreaInsets()
+  const view = useRef<VideoView>(null)
   const player = useVideoPlayer(item.url ?? null, (p) => {
     p.muted = false
   })
+  const drag = useDismissDrag(dismiss, () => false)
 
   useEffect(() => {
     if (active) player.play()
     else player.pause()
   }, [active, player])
 
+  // `fullscreen` turns on once the viewer has finished appearing — iOS won't
+  // present the player over a modal that's still animating in.
+  useEffect(() => {
+    if (!fullscreen) return
+    view.current?.enterFullscreen().catch((e) => {
+      // Stay on the in-place player.
+      console.warn('[viewer] enterFullscreen failed', e)
+    })
+  }, [fullscreen])
+
   // Inset below the Close button and above the home indicator, so the
   // player's own top controls (mute, fullscreen) don't sit under either.
   return (
-    <View style={{ width, height, paddingTop: insets.top + 52, paddingBottom: insets.bottom }}>
+    <ScrollView
+      style={{ width, height }}
+      contentContainerStyle={{
+        width,
+        height,
+        paddingTop: insets.top + 52,
+        paddingBottom: insets.bottom,
+        paddingLeft: insets.left,
+        paddingRight: insets.right,
+      }}
+      alwaysBounceVertical={drag.alwaysBounceVertical}
+      showsVerticalScrollIndicator={false}
+      scrollEventThrottle={16}
+      onScroll={drag.onPull}
+      onScrollBeginDrag={drag.onStart}
+      onScrollEndDrag={drag.onRelease}
+    >
       <VideoView
+        ref={view}
         player={player}
         style={{ flex: 1 }}
         contentFit="contain"
         nativeControls
         allowsPictureInPicture={false}
+        fullscreenOptions={{ enable: true, orientation: 'default', autoExitOnRotate: false }}
+        onFullscreenExit={onFullscreenExit}
       />
-    </View>
+    </ScrollView>
   )
 }
 
@@ -167,6 +277,32 @@ export default function PhotoViewer({
   const [index, setIndex] = useState(initialIndex)
   const [chrome, setChrome] = useState(true)
   const pages = useRef(new Map<number, ZoomRef>())
+  const list = useRef<FlatList<MediaRef>>(null)
+  const indexRef = useRef(index)
+  indexRef.current = index
+  // Opened on a video: it goes straight to the native full-screen player.
+  const [fullscreenKey] = useState(() => (items[initialIndex]?.kind === 'video' ? items[initialIndex].key : null))
+  const [shown, setShown] = useState(false)
+  // Pull-down distance while swiping to close, and the closing animation.
+  const pull = useRef(new Animated.Value(0)).current
+  const closing = useRef(new Animated.Value(0)).current
+  const closed = useRef(false)
+
+  // Turn with the phone while open; the rest of the app is portrait-only.
+  useEffect(() => {
+    void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.DEFAULT)
+    return () => {
+      void ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP)
+    }
+  }, [])
+
+  // After a rotation the pages are a new width: keep the same one on screen.
+  const lastWidth = useRef(width)
+  useEffect(() => {
+    if (lastWidth.current === width) return
+    lastWidth.current = width
+    list.current?.scrollToOffset({ offset: indexRef.current * width, animated: false })
+  }, [width])
 
   const onPageEnd = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -183,11 +319,38 @@ export default function PhotoViewer({
   // A video page's taps go to its player controls, so Close stays up there.
   const onVideo = items[index]?.kind === 'video'
 
+  const onDrag = useCallback((y: number) => pull.setValue(y), [pull])
+  // Let go after pulling down: carry on down and fade out, then close.
+  const onDismiss = useCallback(() => {
+    if (closed.current) return
+    closed.current = true
+    Animated.timing(closing, { toValue: 1, duration: 200, useNativeDriver: true }).start(() => onClose(indexRef.current))
+  }, [closing, onClose])
+
+  const backdropOpacity = Animated.multiply(
+    pull.interpolate({ inputRange: [0, 320], outputRange: [1, 0], extrapolate: 'clamp' }),
+    closing.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+  )
+  const contentStyle = {
+    opacity: closing.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }),
+    transform: [{ translateY: closing.interpolate({ inputRange: [0, 1], outputRange: [0, height * 0.4] }) }],
+  }
+  const chromeOpacity = pull.interpolate({ inputRange: [0, 40], outputRange: [1, 0], extrapolate: 'clamp' })
+
   return (
-    <Modal visible transparent animationType="fade" onRequestClose={close} supportedOrientations={['portrait']}>
+    <Modal
+      visible
+      transparent
+      animationType="fade"
+      onRequestClose={close}
+      onShow={() => setShown(true)}
+      supportedOrientations={['portrait', 'landscape']}
+    >
       <StatusBar hidden={!chrome} style="light" />
-      <View style={styles.backdrop}>
+      <Animated.View style={[styles.backdrop, { opacity: backdropOpacity }]} pointerEvents="none" />
+      <Animated.View style={[styles.fill, contentStyle]}>
         <FlatList
+          ref={list}
           data={items}
           keyExtractor={(m) => m.key}
           horizontal
@@ -200,7 +363,18 @@ export default function PhotoViewer({
           initialNumToRender={1}
           renderItem={({ item, index: i }) =>
             item.kind === 'video' ? (
-              <VideoPage item={item} width={width} height={height} active={i === index} />
+              <VideoPage
+                item={item}
+                width={width}
+                height={height}
+                active={i === index}
+                fullscreen={shown && item.key === fullscreenKey}
+                onFullscreenExit={() => {
+                  if (item.key === fullscreenKey) onClose(i)
+                }}
+                onDrag={onDrag}
+                onDismiss={onDismiss}
+              />
             ) : (
               <ZoomPage
                 item={item}
@@ -211,14 +385,16 @@ export default function PhotoViewer({
                   else pages.current.delete(i)
                 }}
                 onSingleTap={() => setChrome((v) => !v)}
+                onDrag={onDrag}
+                onDismiss={onDismiss}
               />
             )
           }
         />
         {chrome || onVideo ? (
-          <>
+          <Animated.View style={[StyleSheet.absoluteFill, { opacity: chromeOpacity }]} pointerEvents="box-none">
             <Pressable
-              style={[styles.close, { top: insets.top + 8 }]}
+              style={[styles.close, { top: insets.top + 8, left: insets.left + 16 }]}
               onPress={close}
               hitSlop={12}
               accessibilityRole="button"
@@ -233,18 +409,18 @@ export default function PhotoViewer({
                 </Text>
               </View>
             ) : null}
-          </>
+          </Animated.View>
         ) : null}
-      </View>
+      </Animated.View>
     </Modal>
   )
 }
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: '#000000' },
+  backdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#000000' },
+  fill: { flex: 1 },
   close: {
     position: 'absolute',
-    left: 16,
     width: 44,
     height: 44,
     borderRadius: 22,
