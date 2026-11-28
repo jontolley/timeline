@@ -14,7 +14,14 @@ export type MediaRef = {
   height?: number | null
   duration_seconds?: number | null
   page_count?: number | null
+  // Crop aim + detected faces, filled in by the backend's focus worker.
+  focus?: FocusPoint | null
+  faces?: FaceBox[] | null
 }
+
+// 0–1 fractions of width / height. source: 'face' | 'saliency' | 'none'.
+export type FocusPoint = { x: number; y: number; source?: string | null }
+export type FaceBox = { x: number; y: number; w: number; h: number; score?: number | null }
 
 export type LocationDetail = {
   name?: string | null

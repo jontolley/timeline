@@ -26,6 +26,8 @@ from routes.threads_io import router as threads_io_router
 from routes.uploads import router as uploads_router
 from routes.places import router as places_router
 from routes.auth import router as auth_router
+import focus
+import storage
 
 embedding_service = EmbeddingService()
 
@@ -417,13 +419,18 @@ async def lifespan(app: FastAPI):
         print(f"[startup] Warning during index ensure: {exc}", flush=True)
 
     bg_task = asyncio.create_task(_background_startup())
+    # Focus-point worker: backfills photos / video posters missing a crop
+    # focus, then sleeps until new media arrives (focus.wake()). Its own task
+    # so a long backfill never holds up the migrations above. Idempotent.
+    focus_task = asyncio.create_task(focus.run_worker(events_collection, storage))
     try:
         yield
     finally:
         # On shutdown, cancel the migrations if still running. They're
         # idempotent and the next process will re-run them.
-        if not bg_task.done():
-            bg_task.cancel()
+        for task in (bg_task, focus_task):
+            if not task.done():
+                task.cancel()
 
 
 app = FastAPI(lifespan=lifespan)

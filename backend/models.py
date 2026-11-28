@@ -22,6 +22,30 @@ class MediaKind(str, Enum):
     pdf = "pdf"
 
 
+class FocusPoint(BaseModel):
+    """Where a cover crop should aim, as 0–1 fractions of width / height.
+    Computed server-side by `focus.py` (faces first, then saliency). `source`
+    is "face", "saliency", or "none" (image couldn't be read — x/y are the
+    default and clients may ignore them; the worker won't retry it)."""
+    x: float
+    y: float
+    source: Optional[str] = None
+    # Displayed width / height (after EXIF rotation) — lets clients centre
+    # the point exactly in a cover crop instead of only keeping it in frame.
+    aspect: Optional[float] = None
+
+
+class FaceBox(BaseModel):
+    """One detected face, top-left + size as 0–1 fractions, plus the
+    detector's confidence. Stored now so future face recognition can skip
+    detection."""
+    x: float
+    y: float
+    w: float
+    h: float
+    score: Optional[float] = None
+
+
 class MediaRef(BaseModel):
     kind: MediaKind = MediaKind.photo
     key: str
@@ -32,6 +56,11 @@ class MediaRef(BaseModel):
     duration_seconds: Optional[float] = None  # set for video/audio
     page_count: Optional[int] = None  # set for pdf
     uploaded_at: Optional[datetime] = None
+    # Photo / video-poster crop aim + detected faces. Optional: filled in
+    # asynchronously by the focus worker in main.py; absent on old items
+    # until the backfill reaches them.
+    focus: Optional[FocusPoint] = None
+    faces: Optional[list[FaceBox]] = None
 
 
 class EventBase(BaseModel):

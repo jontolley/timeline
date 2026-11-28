@@ -26,6 +26,7 @@ from database import (
     threads_collection,
 )
 from embeddings import EmbeddingService
+import focus
 
 router = APIRouter(prefix="/api/threads")
 embedding_service = EmbeddingService()
@@ -204,6 +205,16 @@ def _normalize_media(m: dict) -> dict | None:
     uploaded = _parse_iso(m.get("uploaded_at"))
     if uploaded is not None:
         out["uploaded_at"] = uploaded
+    # Carry the computed crop focus + face boxes across so an import doesn't
+    # need re-detecting (the focus worker fills them in if missing).
+    focus = m.get("focus")
+    if isinstance(focus, dict) and isinstance(focus.get("x"), (int, float)) and isinstance(focus.get("y"), (int, float)):
+        out["focus"] = {"x": float(focus["x"]), "y": float(focus["y"]), "source": focus.get("source")}
+        if isinstance(focus.get("aspect"), (int, float)):
+            out["focus"]["aspect"] = float(focus["aspect"])
+    faces = m.get("faces")
+    if isinstance(faces, list):
+        out["faces"] = [f for f in faces if isinstance(f, dict)]
     return out
 
 
@@ -360,6 +371,7 @@ async def import_thread(
 
     if event_docs:
         await events_collection.insert_many(event_docs)
+        focus.wake()
 
     # 4) Index the new events in Qdrant so chat semantic search reaches them.
     indexed = 0

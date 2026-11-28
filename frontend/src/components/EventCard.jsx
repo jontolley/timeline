@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { locationDisplay } from '../utils/location'
 import { usePeopleStore, useThreadStore } from '../store'
 import { personColor } from '../utils/colors'
+import { focusPosition } from '../utils/focus'
 
 const MAX_MEDIA = 4
 
@@ -104,7 +105,7 @@ export default function EventCard({ event }) {
               <div
                 key={m.key ?? i}
                 className={`ph media-${kind}${src ? '' : ' placeholder'}`}
-                style={src ? { backgroundImage: `url(${src})` } : undefined}
+                style={src ? { backgroundImage: `url(${src})`, backgroundPosition: focusPosition(m) } : undefined}
               >
                 {!src && kind === 'audio' && <span aria-hidden="true">♪ audio</span>}
                 {!src && kind === 'video' && <span aria-hidden="true">video</span>}

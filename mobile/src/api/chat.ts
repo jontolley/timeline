@@ -1,5 +1,5 @@
 import { http } from './client'
-import type { TimelineEvent } from './types'
+import type { FocusPoint, TimelineEvent } from './types'
 
 // Ported from frontend/src/api/chat.js. Since SDK 56 the global fetch *is*
 // `expo/fetch`, which exposes a streaming body, so this goes through the shared
@@ -34,6 +34,7 @@ export type SourceItem = {
   kind: 'photo' | 'video' | 'audio' | 'place' | 'pdf' | 'note'
   media_count: number
   thumb_url?: string | null
+  focus?: FocusPoint | null
 }
 
 export type ChatCallbacks = {

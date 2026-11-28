@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native'
 import { Text } from '@/components/Text'
 import { Image } from 'expo-image'
@@ -19,7 +19,9 @@ import {
 } from '@/lib/format'
 import { AvatarStack, Icon, Waveform } from '@/components/ui'
 import { useRecordingPlayer } from '@/lib/useRecordingPlayer'
-import { PHOTO_FOCUS, cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
+import { photoFocus, cardShadow, font, paletteColor, useTheme, type Theme } from '@/theme'
+
+const MEDIA_H = 178 // card cover photo height
 
 // The timeline's "mat" cards — one look per kind of moment (photos, video, a
 // place, audio, a note) — plus the compact row used for search results,
@@ -108,7 +110,7 @@ export function EventThumb({ event, size = 54, radius = 14 }: { event: TimelineE
     const s = thumbSource(m)
     return (
       <View style={[box, { backgroundColor: t.surface2 }]}>
-        {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} recyclingKey={m.key} /> : null}
+        {s ? <Image source={s} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={photoFocus(m)} recyclingKey={m.key} /> : null}
         {kind === 'video' ? (
           <View style={[StyleSheet.absoluteFill, styles.center]}>
             <Icon name="play.fill" size={size * 0.32} color="#FFFFFF" />
@@ -174,6 +176,9 @@ export function EventCard({
 }) {
   const t = useTheme()
   const s = useMemo(() => makeStyles(t), [t])
+  // Cover box width (height is fixed by styles.media) so the crop can centre
+  // the photo's focus point exactly.
+  const [mediaW, setMediaW] = useState(0)
   const kind = cardKind(event)
   const media = event.media || []
   const visual = media.filter(isVisual)
@@ -188,9 +193,9 @@ export function EventCard({
     const d = fmtDuration(visual[0].duration_seconds)
     lead = (
       <View style={s.mat}>
-        <View style={s.media}>
+        <View style={s.media} onLayout={(e) => setMediaW(e.nativeEvent.layout.width)}>
           {cover ? (
-            <Image source={cover} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={PHOTO_FOCUS} transition={150} recyclingKey={event._id} />
+            <Image source={cover} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition={photoFocus(visual[0], mediaW ? mediaW / MEDIA_H : 2)} transition={150} recyclingKey={event._id} />
           ) : null}
           {kind === 'video' ? (
             <View style={[StyleSheet.absoluteFill, styles.center]}>
@@ -371,7 +376,7 @@ function makeStyles(t: Theme) {
     cardPressed: { opacity: 0.9, transform: [{ scale: 0.985 }] },
     pressed: { opacity: 0.6 },
     mat: { paddingHorizontal: 9, paddingTop: 9 },
-    media: { height: 178, borderRadius: 17, overflow: 'hidden', backgroundColor: t.surface2 },
+    media: { height: MEDIA_H, borderRadius: 17, overflow: 'hidden', backgroundColor: t.surface2 },
     play: {
       width: 60,
       height: 60,

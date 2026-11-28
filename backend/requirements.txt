@@ -14,3 +14,5 @@ itsdangerous
 email-validator
 Pillow
 pillow-heif
+opencv-python-headless
+numpy

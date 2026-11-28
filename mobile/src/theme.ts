@@ -187,6 +187,43 @@ export const font = {
 // pinning to the very top edge.
 export const PHOTO_FOCUS = { top: '25%', left: '50%' } as const
 
+// A media item's own focus point (computed by the backend from its faces, or
+// its most salient region when there are none), as an expo-image
+// contentPosition for a cover crop into a box of `boxAspect` (width / height).
+// The photo slides so the point sits in the middle of the box, stopping only
+// where the crop would run past the photo's edge, so the subject is as central
+// as it can be without ever showing empty space. Must match focusFractions()
+// in frontend/src/utils/focus.js. Falls back to PHOTO_FOCUS for items the
+// backend hasn't reached yet, or couldn't read.
+type Focusable = {
+  focus?: { x: number; y: number; source?: string | null; aspect?: number | null } | null
+  width?: number | null
+  height?: number | null
+}
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
+const pctOf = (v: number) => `${Math.round(clamp01(v) * 1000) / 10}%` as const
+// Offset along one axis when the crop shows `visible` (0–1) of the photo.
+const centredOffset = (focus: number, visible: number) =>
+  visible >= 1 ? 0.5 : clamp01((focus - visible / 2) / (1 - visible))
+
+export function photoFocus(m?: Focusable | null, boxAspect = 1) {
+  const f = m?.focus
+  if (!f || f.source === 'none') return PHOTO_FOCUS
+  const imgAspect = f.aspect || (m?.width && m?.height ? m.width / m.height : null)
+  let x = f.x
+  let y = f.y
+  if (imgAspect && boxAspect > 0) {
+    if (imgAspect > boxAspect) {
+      x = centredOffset(f.x, boxAspect / imgAspect) // sides cropped
+      y = 0.5
+    } else {
+      x = 0.5
+      y = centredOffset(f.y, imgAspect / boxAspect) // top / bottom cropped
+    }
+  }
+  return { left: pctOf(x), top: pctOf(y) }
+}
+
 export function cardShadow(t: Theme) {
   return t.shadow
     ? {

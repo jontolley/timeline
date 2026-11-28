@@ -14,6 +14,7 @@ import { useAlert, useConfirm } from '../lib/confirm'
 import '../lib/pdfjs'
 import 'react-pdf/dist/Page/AnnotationLayer.css'
 import 'react-pdf/dist/Page/TextLayer.css'
+import { focusPosition } from '../utils/focus'
 
 async function geocodeLocation(loc) {
   const q = loc.address || loc.name
@@ -264,7 +265,7 @@ function MediaSection({ media, onSelect, onDelete, onOpen, readOnly = false }) {
                   <div key={m.key} className={`detail-photo media-${kind}`}>
                     {poster || kind === 'photo' ? (
                       <button type="button" className="tile" onClick={() => onOpen(i)}>
-                        {poster ? <img src={poster} alt="" loading="lazy" /> : null}
+                        {poster ? <img src={poster} alt="" loading="lazy" style={{ objectPosition: focusPosition(m) }} /> : null}
                         {kind === 'video' && (
                           <span className="media-play" aria-hidden="true">▶</span>
                         )}

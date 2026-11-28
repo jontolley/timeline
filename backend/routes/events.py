@@ -14,6 +14,7 @@ from database import (
 from models import EventCreate, EventUpdate
 from embeddings import EmbeddingService
 import storage
+import focus
 
 router = APIRouter(prefix="/api/events")
 embedding_service = EmbeddingService()
@@ -418,6 +419,8 @@ async def create_event(event: EventCreate, user: dict = Depends(require_auth)):
     created = await events_collection.find_one({"_id": result.inserted_id})
     serialized = await _serialize(created)
     await embedding_service.upsert_event(serialized, owner_id=str(user["_id"]))
+    if doc.get("media"):
+        focus.wake()
     return serialized
 
 
@@ -530,6 +533,7 @@ async def attach_media(event_id: str, media: MediaAttachRequest, user: dict = De
             pass
         raise HTTPException(status_code=404, detail="Event not found")
 
+    focus.wake()
     updated = await events_collection.find_one({"_id": ObjectId(event_id)})
     return await _serialize(updated)
 

@@ -160,6 +160,7 @@ async def _source_item(e: dict) -> dict:
         "kind": kind,
         "media_count": len(visual),
         "thumb_url": thumb_url,
+        "focus": visual[0].get("focus") if visual else None,
     }
 
 

@@ -28,7 +28,7 @@ import Markdown from '@/components/Markdown'
 import { Button, EmptyState, GlassButton, Icon, TintButton, useReduceMotion } from '@/components/ui'
 import { cardDay } from '@/lib/format'
 import { haptic } from '@/lib/haptics'
-import { PHOTO_FOCUS, cardShadow, font, useTheme, type Theme } from '@/theme'
+import { photoFocus, cardShadow, font, useTheme, type Theme } from '@/theme'
 
 // Mirrors the web ChatView: assistant turns can carry a pending-edit card (the
 // edit flow asks "does that look right?" and waits for a confirm_edit action)
@@ -234,7 +234,7 @@ export default function ChatScreen() {
           <Image
             source={{ uri: item.thumb_url, cacheKey: `src:${item._id}` }}
             style={StyleSheet.absoluteFill}
-            contentFit="cover" contentPosition={PHOTO_FOCUS}
+            contentFit="cover" contentPosition={photoFocus(item)}
           />
           {item.kind === 'video' ? (
             <View style={[StyleSheet.absoluteFill, styles.center]}>

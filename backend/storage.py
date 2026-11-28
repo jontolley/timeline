@@ -128,6 +128,13 @@ async def object_exists(key: str) -> bool:
             return False
 
 
+async def get_object(key: str) -> bytes:
+    async with _client() as c:
+        resp = await c.get_object(Bucket=R2_BUCKET, Key=key)
+        async with resp["Body"] as body:
+            return await body.read()
+
+
 async def delete_object(key: str) -> None:
     async with _client() as c:
         await c.delete_object(Bucket=R2_BUCKET, Key=key)
