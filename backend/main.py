@@ -476,8 +476,8 @@ def _rss_mb() -> int | None:
 
 # Diagnostics for the 512 MB Fly machine's OOM kills: once RSS passes this,
 # log it with whatever background work is in flight. Quiet below it.
-_MEM_LOG_MB = int(os.getenv("MEM_LOG_MB", "250"))
-_MEM_TRIM_MB = int(os.getenv("MEM_TRIM_MB", "330"))
+_MEM_LOG_MB = int(os.getenv("MEM_LOG_MB", "330"))
+_MEM_TRIM_MB = int(os.getenv("MEM_TRIM_MB", "360"))
 
 
 def _trim_heap(label: str):
