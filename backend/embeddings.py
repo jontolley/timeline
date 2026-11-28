@@ -30,6 +30,16 @@ CHUNK_COLLECTION_NAME = "timeline_event_chunks"
 # any event whose points carry an older version.
 CHUNK_VERSION = 1
 _CHUNK_TARGET_CHARS = 200
+# Very long notes (imported documents run to hundreds of KB) would otherwise
+# yield thousands of windows; one embeddings call for all of them blew past
+# OpenAI's 2048-input cap and, just under it, parsed hundreds of MB of floats
+# and OOM-killed the 512 MB Fly machine. Long text gets wider windows so an
+# event never exceeds _MAX_PASSAGES, and embedding runs in small batches.
+_MAX_PASSAGES = 200
+_MAX_PASSAGE_CHARS = 4000
+_EMBED_BATCH = 64
+# text-embedding-3-small takes ≤8191 tokens per input; ~4 chars per token.
+_MAX_EMBED_CHARS = 24000
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 VECTOR_SIZE = 1536  # text-embedding-3-small native dimension
 
@@ -52,20 +62,22 @@ def split_passages(description: str) -> list[str]:
     sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text) if s and s.strip()]
     if not sentences:
         return []
+    total = sum(len(x) + 1 for x in sentences)
+    target = max(_CHUNK_TARGET_CHARS, int(total / (_MAX_PASSAGES / 2)) + 1)
     windows: list[str] = []
     start = 0
     while start < len(sentences):
         end = start
         length = len(sentences[start])
-        while end + 1 < len(sentences) and length + len(sentences[end + 1]) + 1 <= _CHUNK_TARGET_CHARS:
+        while end + 1 < len(sentences) and length + len(sentences[end + 1]) + 1 <= target:
             end += 1
             length += len(sentences[end]) + 1
-        windows.append(" ".join(sentences[start:end + 1]))
+        windows.append(" ".join(sentences[start:end + 1])[:_MAX_PASSAGE_CHARS])
         if end + 1 >= len(sentences):
             break
         # Overlap by one sentence, but always move forward.
         start = end if end > start else end + 1
-    return windows
+    return windows[:_MAX_PASSAGES]
 
 
 class EmbeddingService:
@@ -122,14 +134,14 @@ class EmbeddingService:
     async def embed(self, text: str) -> list[float]:
         response = await openai_client.embeddings.create(
             model=OPENAI_EMBED_MODEL,
-            input=text,
+            input=text[:_MAX_EMBED_CHARS],
         )
         return response.data[0].embedding
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         response = await openai_client.embeddings.create(
             model=OPENAI_EMBED_MODEL,
-            input=texts,
+            input=[t[:_MAX_EMBED_CHARS] for t in texts],
         )
         return [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
 
@@ -180,29 +192,34 @@ class EmbeddingService:
             date = date.isoformat()
         header = f"{str(date)[:10]}: {event.get('title', '')}."
         passages = split_passages(event.get("description") or "") or [""]
-        texts = [f"{header} {p}".strip() for p in passages]
-        vectors = await self.embed_many(texts)
         thread_id = event.get("thread_id")
         owner = owner_id if owner_id is not None else event.get("owner_id")
-        points = [
-            PointStruct(
-                id=_chunk_point_id(event_id, i),
-                vector=vec,
-                payload={
-                    "event_id": event_id,
-                    "thread_id": str(thread_id) if thread_id is not None else None,
-                    "owner_id": str(owner) if owner is not None else None,
-                    "chunk": i,
-                    "text": passages[i],
-                    "version": CHUNK_VERSION,
-                },
-            )
-            for i, vec in enumerate(vectors)
-        ]
         # Drop the old passages first: a shorter description leaves fewer
         # windows, and stale tail points would otherwise keep matching.
         await self.delete_chunks(event_id)
-        await self.qdrant.upsert(collection_name=CHUNK_COLLECTION_NAME, points=points)
+        # Embed + upsert in small batches so memory stays flat however long
+        # the note is.
+        for base in range(0, len(passages), _EMBED_BATCH):
+            batch = passages[base:base + _EMBED_BATCH]
+            vectors = await self.embed_many([f"{header} {p}".strip() for p in batch])
+            await self.qdrant.upsert(
+                collection_name=CHUNK_COLLECTION_NAME,
+                points=[
+                    PointStruct(
+                        id=_chunk_point_id(event_id, base + i),
+                        vector=vec,
+                        payload={
+                            "event_id": event_id,
+                            "thread_id": str(thread_id) if thread_id is not None else None,
+                            "owner_id": str(owner) if owner is not None else None,
+                            "chunk": base + i,
+                            "text": batch[i],
+                            "version": CHUNK_VERSION,
+                        },
+                    )
+                    for i, vec in enumerate(vectors)
+                ],
+            )
 
     async def delete_chunks(self, event_id: str):
         await self.qdrant.delete(
