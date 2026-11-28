@@ -407,8 +407,10 @@ async def _background_startup():
         print("[startup-bg] Background startup complete", flush=True)
     except Exception as exc:
         print(f"[startup-bg] Warning: {exc}", flush=True)
+    _trim_heap("after startup migrations")
 
     await _backfill_passage_chunks()
+    _trim_heap("after passage backfill")
 
 
 # Pause between events while back-filling the passage index, so a first run
@@ -461,6 +463,20 @@ def _rss_mb() -> int | None:
 # Diagnostics for the 512 MB Fly machine's OOM kills: once RSS passes this,
 # log it with whatever background work is in flight. Quiet below it.
 _MEM_LOG_MB = int(os.getenv("MEM_LOG_MB", "250"))
+_MEM_TRIM_MB = int(os.getenv("MEM_TRIM_MB", "330"))
+
+
+def _trim_heap(label: str):
+    """Hand freed heap back to the OS (glibc keeps it otherwise) and log
+    RSS before/after, so a big transient pass doesn't leave the 512 MB
+    machine permanently near its limit."""
+    before = _rss_mb()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+    print(f"[mem] {label}: rss {before}MB -> {_rss_mb()}MB after trim", flush=True)
 
 
 async def _memory_watchdog():
@@ -469,6 +485,8 @@ async def _memory_watchdog():
         rss = _rss_mb()
         if rss is not None and rss >= _MEM_LOG_MB:
             print(f"[mem] rss={rss}MB focus={focus.CURRENT or '-'}", flush=True)
+            if rss >= _MEM_TRIM_MB:
+                _trim_heap("watchdog")
 
 
 @asynccontextmanager
@@ -482,6 +500,7 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         print(f"[startup] Warning during index ensure: {exc}", flush=True)
 
+    print(f"[mem] lifespan start (after imports): rss={_rss_mb()}MB", flush=True)
     bg_task = asyncio.create_task(_background_startup())
     # Focus-point worker: backfills photos / video posters missing a crop
     # focus, then sleeps until new media arrives (focus.wake()). Its own task
