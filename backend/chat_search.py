@@ -33,6 +33,11 @@ RERANK_MODEL = os.getenv("ANTHROPIC_RERANK_MODEL") or "claude-haiku-5-5"
 
 _POOL_SIZE = 20          # per retriever
 _RERANK_POOL = 30        # fused candidates handed to the reranker
+# Tool-result excerpt sizes. Generous: a few thousand extra tokens per
+# question buys answers that don't need a get_event round trip.
+_SEARCH_EXCERPT_CHARS = 1500
+_EXACT_EXCERPT_CHARS = 800
+_LIST_EXCERPT_CHARS = 300
 _RRF_K = 60
 # get_event cap: imported documents can run to hundreds of KB, far more
 # than an answer needs and enough to swamp the model's context.
@@ -193,12 +198,14 @@ async def _keyword_search(query: str, limit: int, visible_thread_ids: list, extr
     return [doc async for doc in cursor]
 
 
-async def _candidates(query: str, visible_thread_ids: list, extra: dict) -> tuple[list[dict], dict]:
+async def _candidates(query: str, visible_thread_ids: list, extra: dict, broad: bool = False) -> tuple[list[dict], dict]:
     """Fused candidate pool (Mongo docs, best first) and {event_id: passage}
     for events that matched through the passage index."""
     # A date-restricted search drops most vector hits after the fact, so cast
     # a wider net first.
     pool = _POOL_SIZE * 3 if extra else _POOL_SIZE
+    if broad:
+        pool *= 2
     vector = await embedding_service.embed(query)
     whole, passages, text_hits = await asyncio.gather(
         embedding_service.search(query, top_k=pool, visible_thread_ids=visible_thread_ids, vector=vector),
@@ -217,7 +224,7 @@ async def _candidates(query: str, visible_thread_ids: list, extra: dict) -> tupl
     ranked = [eid for eid, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
 
     object_ids = []
-    for eid in ranked[: _RERANK_POOL * 2]:
+    for eid in ranked[: _RERANK_POOL * 4]:
         try:
             object_ids.append(ObjectId(eid))
         except Exception:
@@ -228,7 +235,7 @@ async def _candidates(query: str, visible_thread_ids: list, extra: dict) -> tupl
         str(d["_id"]): d
         async for d in events_collection.find(_scoped(visible_thread_ids, {"_id": {"$in": object_ids}}, extra))
     }
-    ordered = [docs[eid] for eid in ranked if eid in docs][:_RERANK_POOL]
+    ordered = [docs[eid] for eid in ranked if eid in docs][: _RERANK_POOL * (2 if broad else 1)]
     return ordered, dict(passages)
 
 
@@ -291,13 +298,14 @@ async def ranked_search(
     visible_thread_ids: list,
     start: str | None = None,
     end: str | None = None,
-    limit: int = 8,
+    limit: int = 10,
+    broad: bool = False,
 ) -> tuple[list[dict], list[dict], dict]:
     """(relevant, weaker, passages): reranked hits best first, the rest of the
     candidate pool in fused order, and matched passages by event id."""
     if not visible_thread_ids:
         return [], [], {}
-    docs, passages = await _candidates(query, visible_thread_ids, date_filter(start, end))
+    docs, passages = await _candidates(query, visible_thread_ids, date_filter(start, end), broad)
     if not docs:
         return [], [], passages
     people_names = await people_names_for_events(docs)
@@ -408,12 +416,24 @@ class SourceTracker:
         self.docs.setdefault(eid, doc)
         self.scores[eid] = self.scores.get(eid, 0.0) + weight
 
+    def seen(self, docs: list[dict]):
+        """Remember memories shown to the model without scoring them, so a
+        citation of any of them can be resolved."""
+        for d in docs:
+            self.docs.setdefault(str(d["_id"]), d)
+
     def top(self, n: int) -> list[dict]:
         ranked = sorted(self.scores.items(), key=lambda kv: kv[1], reverse=True)
         return [self.docs[eid] for eid, _ in ranked[:n]]
 
 
-async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: SourceTracker) -> str:
+async def run_tool(
+    name: str,
+    args: dict,
+    visible_thread_ids: list,
+    sources: SourceTracker,
+    broad: bool = False,
+) -> str:
     """Execute one agent tool call and return its text result. Raises
     ValueError for bad input (reported back to the model as an error)."""
     if not isinstance(args, dict):
@@ -425,20 +445,25 @@ async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: Sou
             raise ValueError("query is required.")
         relevant, weaker, passages = await ranked_search(
             query, visible_thread_ids, args.get("start_date"), args.get("end_date"),
+            limit=15 if broad else 10, broad=broad,
         )
         for rank, d in enumerate(relevant):
             sources.add(d, 2.0 / (rank + 1))
-        names = await people_names_for_events(relevant + weaker[:10])
+        sources.seen(weaker[:15])
+        names = await people_names_for_events(relevant + weaker[:15])
         if not relevant:
             out = ["No memories matched strongly."]
         else:
             out = [f"{len(relevant)} relevant memories, best first:\n"]
-            out += [format_event(d, names, passage=passages.get(str(d["_id"]))) for d in relevant]
+            out += [
+                format_event(d, names, max_chars=_SEARCH_EXCERPT_CHARS, passage=passages.get(str(d["_id"])))
+                for d in relevant
+            ]
         if weaker:
             out.append("\nWeaker candidates (titles only):")
             out += [
                 f"id={d['_id']} | {str(d.get('date') or '')[:10]} | {d.get('title') or '(untitled)'}"
-                for d in weaker[:10]
+                for d in weaker[:15]
             ]
         return "\n".join(out)
 
@@ -464,12 +489,13 @@ async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: Sou
         docs = [d async for d in events_collection.find(query).sort([("date", 1), ("_id", 1)]).limit(30)]
         if not docs:
             return f"No memories contain “{text}”."
+        sources.seen(docs)
         if total <= 5:
             for d in docs:
                 sources.add(d, 1.0)
         names = await people_names_for_events(docs)
         header = f"{total} memories contain “{text}”" + (" (showing the first 30)" if total > 30 else "") + ":\n"
-        return header + "\n".join(format_event(d, names, max_chars=400) for d in docs)
+        return header + "\n".join(format_event(d, names, max_chars=_EXACT_EXCERPT_CHARS) for d in docs)
 
     if name == "list_events":
         flt = date_filter(args.get("start_date"), args.get("end_date"))
@@ -480,9 +506,10 @@ async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: Sou
         docs = [d async for d in events_collection.find(query).sort([("date", 1), ("_id", 1)]).limit(60)]
         if not docs:
             return "No memories in that range."
+        sources.seen(docs)
         names = await people_names_for_events(docs)
         header = f"{total} memories in range" + (" (showing the first 60)" if total > 60 else "") + ":\n"
-        return header + "\n".join(format_event(d, names, max_chars=200) for d in docs)
+        return header + "\n".join(format_event(d, names, max_chars=_LIST_EXCERPT_CHARS) for d in docs)
 
     if name == "get_event":
         try:
@@ -497,3 +524,58 @@ async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: Sou
         return format_event(doc, names, max_chars=_GET_EVENT_MAX_CHARS)
 
     raise ValueError(f"Unknown tool {name!r}.")
+
+
+# ---------------------------------------------------------------------------
+# Citations
+# ---------------------------------------------------------------------------
+
+_MARKER = re.compile(r"\[\[([A-Za-z0-9_]{1,40})\]\]")
+SEARCH_MORE_MARKER = "search_more"
+
+
+class CitationFilter:
+    """Rewrites the model's markers as its answer streams.
+
+    `[[<event id>]]` becomes a numbered reference `[n]` (numbered in order of
+    first use; ids the model never saw are dropped), and `[[search_more]]` is
+    removed and recorded. Text that could still turn into a marker is held
+    back until it resolves, so a marker split across stream chunks is never
+    half-emitted. One instance spans the whole answer so numbering is shared.
+    """
+
+    def __init__(self, sources: SourceTracker):
+        self.sources = sources
+        self.cited: list[str] = []      # event ids in citation-number order
+        self.search_more = False
+        self._buf = ""
+
+    def _replace(self, m: re.Match) -> str:
+        token = m.group(1)
+        if token == SEARCH_MORE_MARKER:
+            self.search_more = True
+            return ""
+        if token not in self.sources.docs:
+            return ""
+        if token not in self.cited:
+            self.cited.append(token)
+        return f"[{self.cited.index(token) + 1}]"
+
+    def feed(self, text: str) -> str:
+        buf = _MARKER.sub(self._replace, self._buf + text)
+        # Hold back an unclosed "[[..." (or a lone trailing "[") — it may
+        # become a marker once the next chunk arrives.
+        cut = buf.rfind("[[")
+        if cut == -1 or "]]" in buf[cut:] or len(buf) - cut > 46:
+            cut = len(buf) - 1 if buf.endswith("[") else -1
+        if cut == -1:
+            self._buf = ""
+            return buf
+        self._buf = buf[cut:]
+        return buf[:cut]
+
+    def flush(self) -> str:
+        out = _MARKER.sub(self._replace, self._buf)
+        self._buf = ""
+        # A dangling "[[..." that never closed is a broken marker; drop it.
+        return re.sub(r"\s*\[\[[A-Za-z0-9_]*$", "", out)

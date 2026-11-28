@@ -35,6 +35,8 @@ export type SourceItem = {
   media_count: number
   thumb_url?: string | null
   focus?: FocusPoint | null
+  // The answer's [n] reference for this moment (only cited moments are sent).
+  cite?: number
 }
 
 export type ChatCallbacks = {
@@ -45,6 +47,9 @@ export type ChatCallbacks = {
   onEventCreated?: (event: TimelineEvent) => void
   onEventUpdated?: (event: TimelineEvent) => void
   onPendingEdit?: (data: PendingEdit) => void
+  // The answer came up short; the client may offer "Search more broadly",
+  // which re-asks the same question with `broad: true`.
+  onBroaden?: () => void
   onDone?: () => void
 }
 
@@ -55,12 +60,13 @@ export async function streamChat(
   eventFilter: unknown,
   callbacks: ChatCallbacks,
   action: ChatAction | null = null,
+  broad = false,
 ): Promise<void> {
-  const { onSources, onToken, onEventCreated, onEventUpdated, onPendingEdit, onDone } = callbacks
+  const { onSources, onToken, onEventCreated, onEventUpdated, onPendingEdit, onBroaden, onDone } = callbacks
   const res = await http('/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ messages, event_filter: eventFilter, action }),
+    body: JSON.stringify({ messages, event_filter: eventFilter, action, broad }),
   })
 
   if (!res.ok) throw new Error(`Chat failed: ${res.status}`)
@@ -89,6 +95,7 @@ export async function streamChat(
         else if (data.type === 'event_created') onEventCreated?.(data.event)
         else if (data.type === 'event_updated') onEventUpdated?.(data.event)
         else if (data.type === 'pending_edit') onPendingEdit?.(data as PendingEdit)
+        else if (data.type === 'broaden') onBroaden?.()
         else if (data.type === 'done') onDone?.()
       } catch {
         // ignore malformed lines

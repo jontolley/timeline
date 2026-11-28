@@ -246,12 +246,15 @@ export const useChatStore = create(persist((set, get) => ({
       return { messages: updated }
     }),
 
-  _run: async (history, action = null) => {
+  _run: async (history, action = null, broad = false) => {
     const { filter } = get()
     get()._appendMessage({
       role: 'assistant',
       content: '',
       sources: [],
+      sourceItems: [],
+      canBroaden: false,
+      broad,
       thinking: true,
       eventAction: null,
       pendingEdit: null,
@@ -260,7 +263,8 @@ export const useChatStore = create(persist((set, get) => ({
 
     try {
       await streamChat(history, filter, {
-        onSources: (sources) => get()._updateLast({ sources }),
+        onSources: (sources, sourceItems) => get()._updateLast({ sources, sourceItems }),
+        onBroaden: () => get()._updateLast({ canBroaden: true }),
         onToken: (token) => get()._appendToken(token),
         onEventCreated: (event) =>
           get()._updateLast({ eventAction: { type: 'created', event } }),
@@ -280,7 +284,7 @@ export const useChatStore = create(persist((set, get) => ({
           set({ streaming: false })
           get()._updateLast({ thinking: false })
         },
-      }, action)
+      }, action, broad)
     } catch (err) {
       set({ streaming: false })
       get()._updateLast({
@@ -295,6 +299,17 @@ export const useChatStore = create(persist((set, get) => ({
     if (!q || get().streaming) return
     get()._appendMessage({ role: 'user', content: q })
     await get()._run(toApiMessages(get().messages))
+  },
+
+  // "Search more broadly": replace the last answer (which came up short)
+  // with a deeper search over the same conversation.
+  searchMoreBroadly: async () => {
+    const { messages, streaming } = get()
+    const last = messages[messages.length - 1]
+    if (streaming || !last?.canBroaden) return
+    const history = messages.slice(0, -1)
+    set({ messages: history })
+    await get()._run(toApiMessages(history), null, true)
   },
 
   confirmPendingEdit: async (messageIndex, eventId, changes, label) => {

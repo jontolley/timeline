@@ -14,6 +14,7 @@ import storage
 from auth import require_auth
 from chat_search import (
     AGENT_TOOLS,
+    CitationFilter,
     SourceTracker,
     describe_tool_call,
     embedding_service,
@@ -36,6 +37,10 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 CHAT_EFFORT = os.getenv("ANTHROPIC_CHAT_EFFORT") or "medium"
 # Search rounds before the agent must answer with what it has.
 _MAX_TOOL_ROUNDS = 6
+# "Search more broadly" (the client re-asks with broad=true after an answer
+# ended in [[search_more]]): think harder, search longer.
+_BROAD_EFFORT = "high"
+_BROAD_MAX_TOOL_ROUNDS = 12
 # Text held per round before streaming starts — see _answer_question.
 _PREAMBLE_HOLD_CHARS = 200
 async_anthropic = AsyncAnthropic()
@@ -55,7 +60,15 @@ Finding the answer:
 Answering:
 - Answer from what the memories say, plus facts already established in the conversation. Never invent details; if the memories only partly answer, say what they do show.
 - Give the date of the memory you're drawing on when it helps.
-- Be warm, personal and concise. Don't describe your searching; just answer. If you genuinely can't find it, say so plainly and suggest what detail might help."""
+- Be warm, personal and concise. Don't describe your searching; just answer. If you genuinely can't find it, say so plainly and suggest what detail might help.
+
+Citing memories:
+- Right after each statement that comes from a memory, cite it with the memory's id in double square brackets, e.g. "You swam at Tubbs Hill [[6a19d547bc034ee5eed66157]]." Use only ids that appeared in tool results, cite each memory you rely on, and don't cite memories you didn't use. The app turns these into numbered references linked to the memory, so never write the id any other way.
+- If you couldn't find what they asked about, or found only part of it, end your reply with [[search_more]] — the app then offers them a deeper search. Don't add it when you answered fully, or to small talk."""
+
+BROAD_ADDENDUM = """
+
+This is a deeper search: the user asked you to look harder after a first answer came up short. Be thorough before concluding — search synonyms and related wording, the people, places and events connected to the question, sweep likely date ranges with list_events, and read promising memories in full with get_event. Don't end with [[search_more]]; if it still isn't there, say so plainly."""
 
 INTENT_SYSTEM = """You are an intent classifier for a personal timeline assistant.
 Read the full conversation and output ONLY valid JSON — no markdown, no explanation.
@@ -390,12 +403,18 @@ async def _stream_tokens(system: str, messages: list[dict]):
             yield text
 
 
-async def _answer_question(messages: list[dict], visible_thread_ids: list):
+async def _answer_question(messages: list[dict], visible_thread_ids: list, broad: bool = False):
     """Question answering as a tool loop: Claude searches the timeline with
     the chat_search tools (as many rounds as it needs, up to
     _MAX_TOOL_ROUNDS), then streams its answer. Yields SSE strings: `status`
     while a tool runs (clients that don't know it ignore it), `token`s, and
-    `sources` once the answer is done."""
+    `sources` once the answer is done (the memories the answer cited, in
+    citation order), then `broaden` if Claude flagged it couldn't find the
+    answer. Model markers ([[id]], [[search_more]]) are rewritten by
+    CitationFilter before any text reaches the client."""
+    max_rounds = _BROAD_MAX_TOOL_ROUNDS if broad else _MAX_TOOL_ROUNDS
+    system = _system_blocks(AGENT_SYSTEM + (BROAD_ADDENDUM if broad else ""))
+    effort = _BROAD_EFFORT if broad else CHAT_EFFORT
     # Prior turns are plain text; drop empty ones (the API rejects them).
     convo: list[dict] = [
         {"role": m["role"], "content": m["content"]}
@@ -403,9 +422,13 @@ async def _answer_question(messages: list[dict], visible_thread_ids: list):
         if m.get("role") in ("user", "assistant") and (m.get("content") or "").strip()
     ]
     sources = SourceTracker()
+    cites = CitationFilter(sources)
 
-    for round_no in range(_MAX_TOOL_ROUNDS + 1):
-        final_round = round_no == _MAX_TOOL_ROUNDS
+    def emit(text: str) -> str:
+        return _sse({"type": "token", "content": text})
+
+    for round_no in range(max_rounds + 1):
+        final_round = round_no == max_rounds
         wrote = False
         # Hold a round's text back until it's clearly the answer: a short
         # preamble before a tool call ("Let me look that up!") is dropped
@@ -414,27 +437,34 @@ async def _answer_question(messages: list[dict], visible_thread_ids: list):
         async with async_anthropic.messages.stream(
             model=ANTHROPIC_MODEL,
             max_tokens=16000,
-            system=_system_blocks(AGENT_SYSTEM),
+            system=system,
             tools=AGENT_TOOLS,
             # Out of rounds: answer with what's been found.
             tool_choice={"type": "none"} if final_round else {"type": "auto"},
             thinking={"type": "adaptive"},
-            output_config={"effort": CHAT_EFFORT},
+            output_config={"effort": effort},
             messages=convo,
         ) as stream:
             async for text in stream.text_stream:
-                if wrote:
-                    yield _sse({"type": "token", "content": text})
-                    continue
-                held += text
-                if len(held) >= _PREAMBLE_HOLD_CHARS:
-                    wrote = True
-                    yield _sse({"type": "token", "content": held})
+                if not wrote:
+                    held += text
+                    if len(held) < _PREAMBLE_HOLD_CHARS:
+                        continue
+                    wrote, text = True, held
+                out = cites.feed(text)
+                if out:
+                    yield emit(out)
             response = await stream.get_final_message()
 
         if held and not wrote and response.stop_reason != "tool_use":
             wrote = True
-            yield _sse({"type": "token", "content": held})
+            out = cites.feed(held)
+            if out:
+                yield emit(out)
+        if wrote:
+            tail = cites.flush()
+            if tail:
+                yield emit(tail)
         if response.stop_reason == "refusal" and not wrote:
             yield _sse({"type": "token", "content": "Sorry — I can't help with that one."})
         if response.stop_reason != "tool_use":
@@ -452,7 +482,7 @@ async def _answer_question(messages: list[dict], visible_thread_ids: list):
 
         async def _run(call):
             try:
-                text = await run_tool(call.name, call.input or {}, visible_thread_ids, sources)
+                text = await run_tool(call.name, call.input or {}, visible_thread_ids, sources, broad=broad)
                 return {"type": "tool_result", "tool_use_id": call.id, "content": text}
             except Exception as exc:
                 return {
@@ -465,9 +495,15 @@ async def _answer_question(messages: list[dict], visible_thread_ids: list):
         results = await asyncio.gather(*(_run(c) for c in calls))
         convo.append({"role": "user", "content": list(results)})
 
-    top = sources.top(5)
-    items = [await _source_item(_serialize_doc(d)) for d in top]
-    yield _sse({"type": "sources", "events": [d.get("title", "") for d in top], "items": items})
+    # Source cards are exactly what the answer cited, numbered to match its
+    # [n] references. No citations (nothing found, small talk) → no cards.
+    cited = [sources.docs[eid] for eid in cites.cited][:10]
+    items = []
+    for n, d in enumerate(cited, start=1):
+        items.append({**await _source_item(_serialize_doc(d)), "cite": n})
+    yield _sse({"type": "sources", "events": [d.get("title", "") for d in cited], "items": items})
+    if cites.search_more and not broad:
+        yield _sse({"type": "broaden"})
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +524,9 @@ class PendingAction(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[Message]
     action: PendingAction | None = None
+    # "Search more broadly": answer the last question with the deeper search
+    # (skips intent detection — it's always a question).
+    broad: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -507,6 +546,12 @@ async def chat(req: ChatRequest, user: dict = Depends(require_auth)):
             # Direct action dispatch — bypass intent detection for confirmed edits
             if req.action and req.action.type == "confirm_edit":
                 async for chunk in _apply_edit(req.action.event_id, req.action.changes, owner_id):
+                    yield chunk
+                yield _sse({"type": "done"})
+                return
+
+            if req.broad:
+                async for chunk in _answer_question(messages, visible_thread_ids, broad=True):
                     yield chunk
                 yield _sse({"type": "done"})
                 return

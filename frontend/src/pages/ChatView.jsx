@@ -46,6 +46,7 @@ export default function ChatView() {
     sendMessage,
     confirmPendingEdit,
     cancelPendingEdit,
+    searchMoreBroadly,
   } = useChatStore()
 
   useEffect(() => {
@@ -143,6 +144,7 @@ export default function ChatView() {
                 peopleById={peopleById}
                 onConfirm={confirmPendingEdit}
                 onCancel={cancelPendingEdit}
+                onBroaden={i === messages.length - 1 ? searchMoreBroadly : null}
               />
             ))
           )}
@@ -204,7 +206,7 @@ function EmptyState() {
   )
 }
 
-function MessageRow({ msg, messageIndex, streaming, peopleById, onConfirm, onCancel }) {
+function MessageRow({ msg, messageIndex, streaming, peopleById, onConfirm, onCancel, onBroaden }) {
   const isUser = msg.role === 'user'
   return (
     <div className={`msg ${isUser ? 'user' : 'assist'}`}>
@@ -213,7 +215,7 @@ function MessageRow({ msg, messageIndex, streaming, peopleById, onConfirm, onCan
       )}
       <div className="msg-bubble">
         {msg.thinking ? (
-          <p className="msg-thinking">Thinking…</p>
+          <p className="msg-thinking">{msg.broad ? 'Searching more broadly…' : 'Thinking…'}</p>
         ) : isUser ? (
           <p className="whitespace-pre">{msg.content}</p>
         ) : (
@@ -240,8 +242,16 @@ function MessageRow({ msg, messageIndex, streaming, peopleById, onConfirm, onCan
           />
         )}
 
-        {!isUser && msg.sources?.length > 0 && !msg.thinking && !msg.eventAction && !msg.pendingEdit && (
-          <Sources sources={msg.sources} />
+        {!isUser && !msg.thinking && !msg.eventAction && !msg.pendingEdit && (
+          msg.sourceItems?.length > 0
+            ? <CitedSources items={msg.sourceItems} />
+            : msg.sources?.length > 0 && <Sources sources={msg.sources} />
+        )}
+
+        {!isUser && msg.canBroaden && onBroaden && !streaming && (
+          <button type="button" className="btn btn-ghost chat-broaden" onClick={onBroaden}>
+            Search more broadly
+          </button>
         )}
       </div>
     </div>
@@ -370,6 +380,23 @@ function PendingEditCard({ pendingEdit, disabled, peopleById, onConfirm, onCance
   )
 }
 
+// Numbered to match the [n] references in the answer; each links to the
+// memory it came from.
+function CitedSources({ items }) {
+  return (
+    <ol className="sources sources-cited">
+      {items.map((s, i) => (
+        <li key={s._id}>
+          <span className="sources-num">{s.cite ?? i + 1}</span>
+          <Link to={`/events/${s._id}`}>{s.title || 'Untitled'}</Link>
+          {s.date && <span className="sources-date"> · {formatDate(s.date)}</span>}
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+// Older answers (from before citations) carry titles only.
 function Sources({ sources }) {
   const [open, setOpen] = useState(false)
   return (

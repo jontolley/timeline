@@ -38,8 +38,13 @@ type Msg = ChatMessage & {
   pendingEdit?: PendingEdit & { status: 'open' | 'confirmed' | 'cancelled' }
   eventAction?: { type: 'created' | 'updated'; event: TimelineEvent }
   sources?: string[]
-  // Linked source cards; empty from an older backend, which only sends titles.
+  // The moments the answer cites, numbered to match its [n] references; empty
+  // from an older backend, which only sends titles.
   sourceItems?: SourceItem[]
+  // The answer came up short — offer "Search more broadly".
+  canBroaden?: boolean
+  // This turn is the deeper broad re-run.
+  broad?: boolean
 }
 
 let idCounter = 0
@@ -123,27 +128,40 @@ export default function ChatScreen() {
   const [streaming, setStreaming] = useState(false)
   const listRef = useRef<FlatList<Msg>>(null)
 
+  // The source cards and broaden button land after the last token, so make
+  // sure they scroll into view once the answer is done.
+  useEffect(() => {
+    if (streaming) return
+    const id = setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 150)
+    return () => clearTimeout(id)
+  }, [streaming])
+
   function patch(id: string, fn: (m: Msg) => Msg) {
     setMessages((prev) => prev.map((m) => (m.id === id ? fn(m) : m)))
   }
 
   // Stream one assistant turn for `history` (already on screen), optionally
-  // carrying a confirm_edit action.
-  async function run(history: Msg[], action: ChatAction | null = null) {
+  // carrying a confirm_edit action, or as the deeper `broad` search.
+  async function run(history: Msg[], action: ChatAction | null = null, broad = false) {
     const assistantId = nextId()
-    setMessages([...history, { id: assistantId, role: 'assistant', content: '' }])
+    setMessages([...history, { id: assistantId, role: 'assistant', content: '', broad }])
     setStreaming(true)
     // Sources arrive before the answer's first word. Held back until the
     // answer has finished, so the cards don't appear under half a sentence
     // and then get pushed down the screen as the rest streams in.
     let sources: { titles: string[]; items: SourceItem[] } | null = null
+    let canBroaden = false
     try {
       await streamChat(
         toApiMessages(history),
         null,
         {
           onSources: (titles, items) => {
-            sources = { titles: titles.filter(Boolean).slice(0, 3), items: items.slice(0, 3) }
+            // Items are the cited moments in [n] order — show them all.
+            sources = { titles: titles.filter(Boolean).slice(0, 3), items }
+          },
+          onBroaden: () => {
+            canBroaden = true
           },
           onToken: (chunk) => patch(assistantId, (m) => ({ ...m, content: m.content + chunk })),
           onPendingEdit: (data) => patch(assistantId, (m) => ({ ...m, pendingEdit: { ...data, status: 'open' } })),
@@ -157,9 +175,15 @@ export default function ChatScreen() {
           },
         },
         action,
+        broad,
       )
       const found = sources as { titles: string[]; items: SourceItem[] } | null
-      if (found) patch(assistantId, (m) => ({ ...m, sources: found.titles, sourceItems: found.items }))
+      if (found || canBroaden)
+        patch(assistantId, (m) => ({
+          ...m,
+          ...(found ? { sources: found.titles, sourceItems: found.items } : {}),
+          canBroaden,
+        }))
     } catch (e) {
       patch(assistantId, (m) => ({
         ...m,
@@ -176,6 +200,15 @@ export default function ChatScreen() {
     haptic.tap()
     setInput('')
     void run([...messages, { id: nextId(), role: 'user', content: text }])
+  }
+
+  // Re-ask the last question with the deeper search, replacing the answer
+  // that came up short.
+  function searchMoreBroadly() {
+    const last = messages[messages.length - 1]
+    if (streaming || !last?.canBroaden) return
+    haptic.tap()
+    void run(messages.slice(0, -1), null, true)
   }
 
   function confirmEdit(msgId: string, eventId: string, changes: EditChanges, label: string) {
@@ -201,20 +234,30 @@ export default function ChatScreen() {
     thumb,
     title,
     sub,
+    num,
     onPress,
   }: {
     thumb: ReactNode
     title: string
     sub: string
+    // Citation number, matching the [n] in the answer.
+    num?: number
     onPress: () => void
   }) => (
     <Pressable
       style={({ pressed }) => [styles.lcard, pressed && styles.pressed]}
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${title}, ${sub}`}
+      accessibilityLabel={`${num ? `Source ${num}: ` : ''}${title}, ${sub}`}
     >
-      {thumb}
+      <View>
+        {thumb}
+        {num ? (
+          <View style={styles.citeBadge}>
+            <Text style={styles.citeText}>{num}</Text>
+          </View>
+        ) : null}
+      </View>
       <View style={styles.lcardBody}>
         <Text style={styles.lcardTitle} numberOfLines={2}>
           {title}
@@ -259,7 +302,7 @@ export default function ChatScreen() {
     )
   }
 
-  const renderTurn = ({ item }: { item: Msg }) => {
+  const renderTurn = ({ item, index }: { item: Msg; index: number }) => {
     if (item.role === 'user') {
       return (
         <View style={styles.userBubble}>
@@ -279,7 +322,9 @@ export default function ChatScreen() {
         {thinking ? (
           <View style={styles.think}>
             <ThinkingDots color={t.second} />
-            <Text style={styles.thinkText}>Looking through your timeline…</Text>
+            <Text style={styles.thinkText}>
+              {item.broad ? 'Searching more broadly…' : 'Looking through your timeline…'}
+            </Text>
           </View>
         ) : (
           <View style={styles.botBubble}>
@@ -299,6 +344,7 @@ export default function ChatScreen() {
                         thumb={sourceThumb(src)}
                         title={src.title}
                         sub={sourceSub(src)}
+                        num={src.cite}
                         onPress={() => openEvent(src._id)}
                       />
                     ))}
@@ -315,6 +361,17 @@ export default function ChatScreen() {
                   </View>
                 )}
               </>
+            ) : null}
+
+            {item.canBroaden && index === messages.length - 1 && !streaming ? (
+              <Button
+                label="Search more broadly"
+                icon="magnifyingglass"
+                variant="secondary"
+                small
+                onPress={searchMoreBroadly}
+                style={styles.broaden}
+              />
             ) : null}
 
             {item.pendingEdit ? (
@@ -675,6 +732,22 @@ function makeStyles(t: Theme) {
       borderWidth: 1,
       borderColor: t.separator,
     },
+    citeBadge: {
+      position: 'absolute',
+      top: -5,
+      left: -5,
+      minWidth: 22,
+      height: 22,
+      paddingHorizontal: 5,
+      borderRadius: 11,
+      backgroundColor: t.tint,
+      borderWidth: 2,
+      borderColor: t.bg,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    citeText: { fontFamily: font.heavy, fontSize: 11.5, color: t.onTint },
+    broaden: { alignSelf: 'flex-start', marginTop: 14 },
     lthumb: { width: 62, height: 62, borderRadius: 14, overflow: 'hidden', backgroundColor: t.surface2 },
     lcardBody: { flex: 1, minWidth: 0 },
     lcardTitle: { fontFamily: font.serif, fontSize: 16.5, lineHeight: 20, color: t.label },
