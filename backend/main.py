@@ -1,4 +1,5 @@
 import asyncio
+import os
 import uuid
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from database import (
     threads_collection,
     users_collection,
 )
-from embeddings import EmbeddingService, COLLECTION_NAME
+from embeddings import EmbeddingService, COLLECTION_NAME, CHUNK_COLLECTION_NAME
 from routes.events import router as events_router
 from routes.chat import router as chat_router
 from routes.people import router as people_router
@@ -372,6 +373,7 @@ async def _background_startup():
     try:
         await _ensure_timeline_indexes()
         await embedding_service.ensure_collection()
+        await embedding_service.ensure_chunk_collection()
         await _migrate_photos_to_media()
         # Multi-user bootstrap: seeds users from ALLOWED_EMAILS, backfills
         # owner_id on legacy docs, and re-indexes Qdrant with owner_id payload.
@@ -405,6 +407,44 @@ async def _background_startup():
         print("[startup-bg] Background startup complete", flush=True)
     except Exception as exc:
         print(f"[startup-bg] Warning: {exc}", flush=True)
+
+    await _backfill_passage_chunks()
+
+
+# Pause between events while back-filling the passage index, so a first run
+# over thousands of journal entries trickles along instead of saturating the
+# OpenAI + Qdrant calls the live API needs (same idea as the focus worker).
+_CHUNK_BACKFILL_PAUSE_S = float(os.getenv("CHUNK_BACKFILL_PAUSE_S", "0.25"))
+
+
+async def _backfill_passage_chunks():
+    """Chunk + embed every event that has no current-version passage points
+    in CHUNK_COLLECTION_NAME. Idempotent and resumable: each event is checked
+    against the collection, so a restart continues where it stopped. Also
+    re-chunks everything after a CHUNK_VERSION bump."""
+    try:
+        done = await embedding_service.chunked_event_ids()
+    except Exception as exc:
+        print(f"[chunks] Could not read {CHUNK_COLLECTION_NAME}: {exc}", flush=True)
+        return
+    indexed = failed = 0
+    async for doc in events_collection.find({}, {"media": 0, "photos": 0}):
+        if str(doc["_id"]) in done:
+            continue
+        try:
+            await embedding_service.upsert_chunks(
+                _serialize_doc(doc),
+                owner_id=str(doc.get("owner_id")) if doc.get("owner_id") else None,
+            )
+            indexed += 1
+        except Exception as exc:
+            failed += 1
+            print(f"[chunks] Failed for {doc.get('_id')}: {exc}", flush=True)
+        if indexed and indexed % 100 == 0:
+            print(f"[chunks] Indexed {indexed} event(s) so far", flush=True)
+        await asyncio.sleep(_CHUNK_BACKFILL_PAUSE_S)
+    if indexed or failed:
+        print(f"[chunks] Passage backfill done: {indexed} indexed, {failed} failed", flush=True)
 
 
 @asynccontextmanager

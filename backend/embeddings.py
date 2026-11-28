@@ -1,4 +1,5 @@
 import os
+import re
 import uuid
 from bson import ObjectId
 from openai import AsyncOpenAI
@@ -10,13 +11,26 @@ from qdrant_client.models import (
     Filter,
     FieldCondition,
     MatchAny,
+    MatchValue,
     PointIdsList,
+    FilterSelector,
+    PayloadSchemaType,
 )
 from database import people_collection
 
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 OPENAI_EMBED_MODEL = os.getenv("OPENAI_EMBED_MODEL", "text-embedding-3-small")
 COLLECTION_NAME = "timeline_events"
+# Passage-level index: each event's description split into short overlapping
+# windows, one point per window. Whole-event vectors blur a passing mention
+# ("Carrie is working on a sign for Monica's store") inside a long journal
+# entry about something else; a window that holds just that sentence matches.
+CHUNK_COLLECTION_NAME = "timeline_event_chunks"
+# Bump when the chunking recipe changes — the catch-up in main.py re-chunks
+# any event whose points carry an older version.
+CHUNK_VERSION = 1
+_CHUNK_TARGET_CHARS = 200
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+")
 VECTOR_SIZE = 1536  # text-embedding-3-small native dimension
 
 openai_client = AsyncOpenAI()
@@ -24,6 +38,34 @@ openai_client = AsyncOpenAI()
 
 def _point_id(event_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, event_id))
+
+
+def _chunk_point_id(event_id: str, index: int) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{event_id}#chunk{index}"))
+
+
+def split_passages(description: str) -> list[str]:
+    """Split a description into overlapping sentence windows of roughly
+    _CHUNK_TARGET_CHARS. Consecutive windows share one sentence so a fact
+    that straddles a boundary still lands whole in one of them."""
+    text = description or ""
+    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text) if s and s.strip()]
+    if not sentences:
+        return []
+    windows: list[str] = []
+    start = 0
+    while start < len(sentences):
+        end = start
+        length = len(sentences[start])
+        while end + 1 < len(sentences) and length + len(sentences[end + 1]) + 1 <= _CHUNK_TARGET_CHARS:
+            end += 1
+            length += len(sentences[end]) + 1
+        windows.append(" ".join(sentences[start:end + 1]))
+        if end + 1 >= len(sentences):
+            break
+        # Overlap by one sentence, but always move forward.
+        start = end if end > start else end + 1
+    return windows
 
 
 class EmbeddingService:
@@ -49,6 +91,27 @@ class EmbeddingService:
             vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
         )
 
+    async def ensure_chunk_collection(self):
+        """Create the passage collection (and its payload indexes) if missing,
+        recreating it on a dimension change like ensure_collection does."""
+        collections = await self.qdrant.get_collections()
+        names = [c.name for c in collections.collections]
+        if CHUNK_COLLECTION_NAME in names:
+            info = await self.qdrant.get_collection(CHUNK_COLLECTION_NAME)
+            if info.config.params.vectors.size == VECTOR_SIZE:
+                return
+            await self.qdrant.delete_collection(collection_name=CHUNK_COLLECTION_NAME)
+        await self.qdrant.create_collection(
+            collection_name=CHUNK_COLLECTION_NAME,
+            vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+        )
+        for field in ("event_id", "thread_id", "owner_id"):
+            await self.qdrant.create_payload_index(
+                collection_name=CHUNK_COLLECTION_NAME,
+                field_name=field,
+                field_schema=PayloadSchemaType.KEYWORD,
+            )
+
     async def reset_collection(self):
         try:
             await self.qdrant.delete_collection(collection_name=COLLECTION_NAME)
@@ -62,6 +125,13 @@ class EmbeddingService:
             input=text,
         )
         return response.data[0].embedding
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        response = await openai_client.embeddings.create(
+            model=OPENAI_EMBED_MODEL,
+            input=texts,
+        )
+        return [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
 
     async def upsert_event(self, event: dict, owner_id: str = None):
         # `owner_id` is also embedded in the payload so search can filter by user.
@@ -98,6 +168,69 @@ class EmbeddingService:
             collection_name=COLLECTION_NAME,
             points=[PointStruct(id=point_id, vector=vector, payload=payload)],
         )
+        await self.upsert_chunks(event, owner_id=owner_id)
+
+    async def upsert_chunks(self, event: dict, owner_id: str = None):
+        """Replace an event's passage points. Every event gets at least one
+        point (title + date alone when there's no description) so the
+        catch-up in main.py can tell indexed events from missing ones."""
+        event_id = str(event["_id"])
+        date = event.get("date", "")
+        if hasattr(date, "isoformat"):
+            date = date.isoformat()
+        header = f"{str(date)[:10]}: {event.get('title', '')}."
+        passages = split_passages(event.get("description") or "") or [""]
+        texts = [f"{header} {p}".strip() for p in passages]
+        vectors = await self.embed_many(texts)
+        thread_id = event.get("thread_id")
+        owner = owner_id if owner_id is not None else event.get("owner_id")
+        points = [
+            PointStruct(
+                id=_chunk_point_id(event_id, i),
+                vector=vec,
+                payload={
+                    "event_id": event_id,
+                    "thread_id": str(thread_id) if thread_id is not None else None,
+                    "owner_id": str(owner) if owner is not None else None,
+                    "chunk": i,
+                    "text": passages[i],
+                    "version": CHUNK_VERSION,
+                },
+            )
+            for i, vec in enumerate(vectors)
+        ]
+        # Drop the old passages first: a shorter description leaves fewer
+        # windows, and stale tail points would otherwise keep matching.
+        await self.delete_chunks(event_id)
+        await self.qdrant.upsert(collection_name=CHUNK_COLLECTION_NAME, points=points)
+
+    async def delete_chunks(self, event_id: str):
+        await self.qdrant.delete(
+            collection_name=CHUNK_COLLECTION_NAME,
+            points_selector=FilterSelector(filter=Filter(must=[
+                FieldCondition(key="event_id", match=MatchValue(value=str(event_id))),
+            ])),
+        )
+
+    async def chunked_event_ids(self) -> set[str]:
+        """Event ids that already have current-version passage points.
+        Pages through the whole collection (it outgrows one scroll page)."""
+        ids: set[str] = set()
+        offset = None
+        while True:
+            points, offset = await self.qdrant.scroll(
+                collection_name=CHUNK_COLLECTION_NAME,
+                limit=2000,
+                offset=offset,
+                with_payload=["event_id", "version"],
+                with_vectors=False,
+            )
+            for p in points:
+                payload = p.payload or {}
+                if payload.get("version") == CHUNK_VERSION and payload.get("event_id"):
+                    ids.add(payload["event_id"])
+            if offset is None:
+                return ids
 
     async def _people_names_text(self, person_ids: list) -> str:
         if not person_ids:
@@ -118,33 +251,68 @@ class EmbeddingService:
             collection_name=COLLECTION_NAME,
             points_selector=PointIdsList(points=[point_id]),
         )
+        await self.delete_chunks(event_id)
+
+    @staticmethod
+    def _thread_filter(visible_thread_ids):
+        if visible_thread_ids is None:
+            return None
+        return Filter(must=[FieldCondition(
+            key="thread_id",
+            match=MatchAny(any=[str(t) for t in visible_thread_ids]),
+        )])
 
     async def search(
         self,
         question: str,
         top_k: int = 5,
         visible_thread_ids: list[str] = None,
+        vector: list[float] | None = None,
     ) -> list[dict]:
         """Semantic search restricted to a viewer's visible threads (their
         own + ones they're subscribed to with visible=true). Falls through
         to no filter when `visible_thread_ids` is None (used by background
-        jobs that index everything)."""
-        vector = await self.embed(question)
-        conditions = []
-        if visible_thread_ids is not None:
-            if not visible_thread_ids:
-                # User has no visible threads — return nothing.
-                return []
-            conditions.append(FieldCondition(
-                key="thread_id",
-                match=MatchAny(any=[str(t) for t in visible_thread_ids]),
-            ))
-        query_filter = Filter(must=conditions) if conditions else None
+        jobs that index everything). Pass `vector` to reuse an embedding."""
+        if visible_thread_ids is not None and not visible_thread_ids:
+            # User has no visible threads — return nothing.
+            return []
+        if vector is None:
+            vector = await self.embed(question)
         result = await self.qdrant.query_points(
             collection_name=COLLECTION_NAME,
             query=vector,
             limit=top_k,
-            query_filter=query_filter,
+            query_filter=self._thread_filter(visible_thread_ids),
             with_payload=True,
         )
         return [r.payload for r in result.points]
+
+    async def search_passages(
+        self,
+        question: str,
+        top_k: int = 20,
+        visible_thread_ids: list[str] = None,
+        vector: list[float] | None = None,
+    ) -> list[tuple[str, str]]:
+        """Passage search: returns [(event_id, best_matching_passage)] for
+        the top_k distinct events, best first."""
+        if visible_thread_ids is not None and not visible_thread_ids:
+            return []
+        if vector is None:
+            vector = await self.embed(question)
+        result = await self.qdrant.query_points(
+            collection_name=CHUNK_COLLECTION_NAME,
+            query=vector,
+            limit=top_k * 4,
+            query_filter=self._thread_filter(visible_thread_ids),
+            with_payload=True,
+        )
+        seen: dict[str, str] = {}
+        for r in result.points:
+            payload = r.payload or {}
+            eid = payload.get("event_id")
+            if eid and eid not in seen:
+                seen[eid] = payload.get("text") or ""
+                if len(seen) >= top_k:
+                    break
+        return list(seen.items())

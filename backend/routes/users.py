@@ -12,7 +12,7 @@ from database import (
     threads_collection,
     users_collection,
 )
-from embeddings import EmbeddingService, COLLECTION_NAME
+from embeddings import EmbeddingService, COLLECTION_NAME, CHUNK_COLLECTION_NAME
 from models import UserCreate, UserUpdate
 import storage
 
@@ -168,12 +168,13 @@ async def delete_user(user_id: str, admin=Depends(require_admin)):
     # a Qdrant outage shouldn't block the Mongo + R2 cleanup.
     try:
         from qdrant_client.models import Filter, FieldCondition, MatchValue, FilterSelector
-        await embedding_service.qdrant.delete(
-            collection_name=COLLECTION_NAME,
-            points_selector=FilterSelector(filter=Filter(must=[
-                FieldCondition(key="owner_id", match=MatchValue(value=str(owner_id))),
-            ])),
-        )
+        for collection in (COLLECTION_NAME, CHUNK_COLLECTION_NAME):
+            await embedding_service.qdrant.delete(
+                collection_name=collection,
+                points_selector=FilterSelector(filter=Filter(must=[
+                    FieldCondition(key="owner_id", match=MatchValue(value=str(owner_id))),
+                ])),
+            )
     except Exception as exc:
         print(f"[users] Qdrant cleanup failed for {target['email']}: {exc}", flush=True)
 

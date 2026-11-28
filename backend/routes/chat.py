@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 import re
@@ -11,7 +12,15 @@ from anthropic import AsyncAnthropic
 
 import storage
 from auth import require_auth
-from embeddings import EmbeddingService
+from chat_search import (
+    AGENT_TOOLS,
+    SourceTracker,
+    describe_tool_call,
+    embedding_service,
+    ranked_search,
+    run_tool,
+    serialize_doc as _serialize_doc,
+)
 from database import (
     events_collection,
     people_collection,
@@ -20,38 +29,33 @@ from database import (
 )
 
 router = APIRouter(prefix="/api/chat", dependencies=[Depends(require_auth)])
-embedding_service = EmbeddingService()
 
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+# Effort for the question-answering agent: how hard it thinks between
+# searches. "medium" keeps answers quick; raise it if recall still lags.
+CHAT_EFFORT = os.getenv("ANTHROPIC_CHAT_EFFORT") or "medium"
+# Search rounds before the agent must answer with what it has.
+_MAX_TOOL_ROUNDS = 6
+# Text held per round before streaming starts — see _answer_question.
+_PREAMBLE_HOLD_CHARS = 200
 async_anthropic = AsyncAnthropic()
 
 # ---------------------------------------------------------------------------
 # System prompts
 # ---------------------------------------------------------------------------
 
-TIMELINE_SYSTEM = (
-    "You are a helpful assistant with access to the user's personal life timeline. "
-    "Answer questions using the timeline events provided and any facts already established in the conversation. "
-    "If the answer isn't supported by either, say so honestly — don't invent details. "
-    "Be warm, personal, and concise."
-)
+AGENT_SYSTEM = """You are the assistant in Hindsite, the user's personal timeline and journal app. You answer questions about their life from their timeline memories, which you can only see through the search tools.
 
-DECOMPOSE_SYSTEM = """You decompose a user's timeline question into atomic search queries.
-Output ONLY valid JSON: {"queries": [string, ...]}
+Finding the answer:
+- Search before answering any question about their life. Many memories are long journal entries, so the fact you need may be one passing sentence inside an entry about something else.
+- If the first search doesn't turn it up, keep looking before you conclude it isn't there: rephrase, use find_exact on the distinctive names or words in the question (a person, shop or place), or narrow by date. Two or three more attempts is normal.
+- When a result looks relevant but its description is truncated, read it in full with get_event.
+- Search for each subject separately when a question compares or connects several things.
 
-Rules:
-- Single-subject questions → one query (concise phrase form of the question).
-- Comparative or multi-subject questions ("X before/after Y", "X vs Y", "what about X and also Y") → one query per subject.
-- Each query is a short search phrase (people, place, event keywords) — not a full sentence, not a question.
-- Maximum 3 queries.
-- Never invent topics that aren't in the question.
-
-Examples:
-"When did Ben die?" → {"queries":["Ben death"]}
-"Did Ben die before or after Michael went to Guatemala?" → {"queries":["Ben death","Michael Guatemala trip"]}
-"How long was I in Japan vs Vietnam?" → {"queries":["Japan trip","Vietnam trip"]}
-"What trips did I take in 2024?" → {"queries":["2024 trips travel"]}
-"""
+Answering:
+- Answer from what the memories say, plus facts already established in the conversation. Never invent details; if the memories only partly answer, say what they do show.
+- Give the date of the memory you're drawing on when it helps.
+- Be warm, personal and concise. Don't describe your searching; just answer. If you genuinely can't find it, say so plainly and suggest what detail might help."""
 
 INTENT_SYSTEM = """You are an intent classifier for a personal timeline assistant.
 Read the full conversation and output ONLY valid JSON — no markdown, no explanation.
@@ -108,23 +112,6 @@ CONFIRM_EDIT_SYSTEM = (
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _serialize_doc(doc: dict) -> dict:
-    doc = dict(doc)
-    doc["_id"] = str(doc["_id"])
-    # Stringified like main.py's copy: the result is sent as JSON (SSE) and
-    # stored as the Qdrant payload, whose thread_id filter matches strings.
-    for field in ("thread_id", "owner_id"):
-        if doc.get(field) is not None:
-            doc[field] = str(doc[field])
-    for field in ("date", "end_date", "created_at", "updated_at"):
-        val = doc.get(field)
-        if isinstance(val, datetime):
-            if val.tzinfo is None:
-                val = val.replace(tzinfo=timezone.utc)
-            doc[field] = val.isoformat()
-    return doc
-
 
 async def _source_item(e: dict) -> dict:
     """A tappable source card for the app: id, title, dates, what the moment
@@ -195,26 +182,6 @@ def _format_event_line(e: dict, people_names: dict | None = None) -> str:
     return " ".join(parts)
 
 
-async def _people_names_for_events(events: list[dict]) -> dict:
-    """Look up person names for every person id referenced across the given
-    events. Returns {person_id_str: name}."""
-    ids: set = set()
-    for e in events:
-        for pid in (e.get("people") or []):
-            if pid:
-                ids.add(str(pid))
-    if not ids:
-        return {}
-    try:
-        object_ids = [ObjectId(pid) for pid in ids]
-    except Exception:
-        return {}
-    cursor = people_collection.find(
-        {"_id": {"$in": object_ids}}, {"_id": 1, "name": 1}
-    )
-    return {str(doc["_id"]): doc["name"] async for doc in cursor if doc.get("name")}
-
-
 def _json_default(value):
     # Nested Mongo values `_serialize_doc` doesn't reach, e.g. media[].uploaded_at.
     if isinstance(value, datetime):
@@ -268,34 +235,10 @@ async def _anthropic_json(system: str, user_content: str) -> dict:
     return json.loads(match.group() if match else text)
 
 
-async def _keyword_search(
-    query: str,
-    limit: int,
-    visible_thread_ids=None,
-) -> list[dict]:
-    """Full-text search via Mongo's $text index (events_text_search, created at
-    startup in main.py). Ranks by built-in BM25-style textScore, with field
-    weights — title hits outweigh description hits, etc."""
-    if not query or not query.strip():
-        return []
-    if visible_thread_ids is not None and not visible_thread_ids:
-        return []
-    mongo_query: dict = {"$text": {"$search": query}}
-    if visible_thread_ids is not None:
-        mongo_query["thread_id"] = {"$in": visible_thread_ids}
-    cursor = (
-        events_collection
-        .find(mongo_query, {"score": {"$meta": "textScore"}})
-        .sort([("score", {"$meta": "textScore"})])
-        .limit(limit)
-    )
-    return [_serialize_doc(doc) async for doc in cursor]
-
-
 async def _visible_thread_ids(viewer_id) -> list:
     """All thread IDs this user can see — their own + subscribed-and-visible.
-    Returned as a list of ObjectIds (Mongo wants ObjectId, Qdrant filter
-    will be stringified upstream)."""
+    Returned as ObjectIds (Mongo wants ObjectId; the Qdrant filter
+    stringifies them)."""
     own = [
         t["_id"] async for t in threads_collection.find(
             {"owner_id": viewer_id}, {"_id": 1}
@@ -307,41 +250,6 @@ async def _visible_thread_ids(viewer_id) -> list:
         )
     ]
     return own + sub
-
-
-async def _hybrid_event_search(
-    query: str,
-    top_k: int = 3,
-    visible_thread_ids=None,
-) -> list[dict]:
-    """Combine semantic vector search and keyword text search via reciprocal rank
-    fusion. Returns up to top_k event payload dicts."""
-    pool_size = max(top_k * 4, 12)
-    vector_hits = await embedding_service.search(
-        query,
-        top_k=pool_size,
-        visible_thread_ids=visible_thread_ids,
-    )
-    text_hits = await _keyword_search(
-        query,
-        pool_size,
-        visible_thread_ids=visible_thread_ids,
-    )
-
-    k = 60  # RRF dampening constant
-    scores: dict[str, float] = {}
-    by_id: dict[str, dict] = {}
-    for rank, hit in enumerate(vector_hits):
-        eid = str(hit.get("_id"))
-        scores[eid] = scores.get(eid, 0.0) + 1.0 / (k + rank + 1)
-        by_id[eid] = hit
-    for rank, hit in enumerate(text_hits):
-        eid = str(hit.get("_id"))
-        scores[eid] = scores.get(eid, 0.0) + 1.0 / (k + rank + 1)
-        by_id.setdefault(eid, hit)
-
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
-    return [by_id[eid] for eid, _ in ranked[:top_k]]
 
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
@@ -376,24 +284,6 @@ async def _geocode_location(loc):
     except Exception:
         pass
     return loc
-
-
-async def _decompose_query(question: str) -> list[str]:
-    """Split a user question into 1-3 atomic search phrases. Falls back to the
-    original question if anything goes wrong."""
-    fallback = [question.strip()] if question and question.strip() else []
-    try:
-        decomp = await _anthropic_json(DECOMPOSE_SYSTEM, question)
-        queries = decomp.get("queries")
-        if not isinstance(queries, list):
-            return fallback
-        cleaned: list[str] = []
-        for q in queries:
-            if isinstance(q, str) and q.strip():
-                cleaned.append(q.strip())
-        return cleaned[:3] or fallback
-    except Exception:
-        return fallback
 
 
 # Keywords the CLARIFY_SYSTEM prompt would naturally use when asking about
@@ -498,6 +388,86 @@ async def _stream_tokens(system: str, messages: list[dict]):
     ) as stream:
         async for text in stream.text_stream:
             yield text
+
+
+async def _answer_question(messages: list[dict], visible_thread_ids: list):
+    """Question answering as a tool loop: Claude searches the timeline with
+    the chat_search tools (as many rounds as it needs, up to
+    _MAX_TOOL_ROUNDS), then streams its answer. Yields SSE strings: `status`
+    while a tool runs (clients that don't know it ignore it), `token`s, and
+    `sources` once the answer is done."""
+    # Prior turns are plain text; drop empty ones (the API rejects them).
+    convo: list[dict] = [
+        {"role": m["role"], "content": m["content"]}
+        for m in messages
+        if m.get("role") in ("user", "assistant") and (m.get("content") or "").strip()
+    ]
+    sources = SourceTracker()
+
+    for round_no in range(_MAX_TOOL_ROUNDS + 1):
+        final_round = round_no == _MAX_TOOL_ROUNDS
+        wrote = False
+        # Hold a round's text back until it's clearly the answer: a short
+        # preamble before a tool call ("Let me look that up!") is dropped
+        # instead of being glued onto the real answer.
+        held = ""
+        async with async_anthropic.messages.stream(
+            model=ANTHROPIC_MODEL,
+            max_tokens=16000,
+            system=_system_blocks(AGENT_SYSTEM),
+            tools=AGENT_TOOLS,
+            # Out of rounds: answer with what's been found.
+            tool_choice={"type": "none"} if final_round else {"type": "auto"},
+            thinking={"type": "adaptive"},
+            output_config={"effort": CHAT_EFFORT},
+            messages=convo,
+        ) as stream:
+            async for text in stream.text_stream:
+                if wrote:
+                    yield _sse({"type": "token", "content": text})
+                    continue
+                held += text
+                if len(held) >= _PREAMBLE_HOLD_CHARS:
+                    wrote = True
+                    yield _sse({"type": "token", "content": held})
+            response = await stream.get_final_message()
+
+        if held and not wrote and response.stop_reason != "tool_use":
+            wrote = True
+            yield _sse({"type": "token", "content": held})
+        if response.stop_reason == "refusal" and not wrote:
+            yield _sse({"type": "token", "content": "Sorry — I can't help with that one."})
+        if response.stop_reason != "tool_use":
+            break
+
+        # Keep the whole turn (thinking + tool_use blocks) so the next round
+        # continues it, then run every tool call in parallel and return all
+        # results in one user message.
+        convo.append({"role": "assistant", "content": response.content})
+        calls = [b for b in response.content if b.type == "tool_use"]
+        if wrote:
+            yield _sse({"type": "token", "content": "\n\n"})
+        for call in calls:
+            yield _sse({"type": "status", "content": describe_tool_call(call.name, call.input or {})})
+
+        async def _run(call):
+            try:
+                text = await run_tool(call.name, call.input or {}, visible_thread_ids, sources)
+                return {"type": "tool_result", "tool_use_id": call.id, "content": text}
+            except Exception as exc:
+                return {
+                    "type": "tool_result",
+                    "tool_use_id": call.id,
+                    "content": f"Error: {exc}",
+                    "is_error": True,
+                }
+
+        results = await asyncio.gather(*(_run(c) for c in calls))
+        convo.append({"role": "user", "content": list(results)})
+
+    top = sources.top(5)
+    items = [await _source_item(_serialize_doc(d)) for d in top]
+    yield _sse({"type": "sources", "events": [d.get("title", "") for d in top], "items": items})
 
 
 # ---------------------------------------------------------------------------
@@ -657,9 +627,10 @@ async def chat(req: ChatRequest, user: dict = Depends(require_auth)):
                         {"owner_id": owner_id}, {"_id": 1}
                     )
                 ]
-                found = await _hybrid_event_search(
-                    query, top_k=3, visible_thread_ids=own_thread_ids,
+                relevant, weaker, _ = await ranked_search(
+                    query, own_thread_ids, limit=3,
                 )
+                found = [_serialize_doc(d) for d in (relevant or weaker)[:3]]
 
                 if not found:
                     async for token in _stream_tokens(
@@ -715,52 +686,8 @@ async def chat(req: ChatRequest, user: dict = Depends(require_auth)):
 
             # ── QUERY flow ────────────────────────────────────────────────
             else:
-                last_question = messages[-1]["content"]
-
-                # Decompose into atomic sub-queries so multi-subject questions
-                # ("X before/after Y") retrieve evidence for every subject.
-                sub_queries = await _decompose_query(last_question)
-
-                # Retrieve hybrid hits per sub-query, union & dedupe by id,
-                # preserving the order subjects were mentioned.
-                seen_ids: set = set()
-                events: list = []
-                per_query_top_k = 5 if len(sub_queries) > 1 else 8
-                for q in sub_queries:
-                    hits = await _hybrid_event_search(
-                        q,
-                        top_k=per_query_top_k,
-                        visible_thread_ids=visible_thread_ids,
-                    )
-                    for hit in hits:
-                        eid = str(hit.get("_id"))
-                        if eid in seen_ids:
-                            continue
-                        seen_ids.add(eid)
-                        events.append(hit)
-
-                # Most relevant first, for the app's source cards.
-                ranked = list(events)
-                # Sort chronologically so before/after questions are easier to answer.
-                events.sort(key=lambda e: str(e.get("date") or ""))
-                events = events[:12]
-
-                sources = [e.get("title", "") for e in events]
-                kept = {str(e.get("_id")) for e in events}
-                items = [await _source_item(e) for e in [r for r in ranked if str(r.get("_id")) in kept][:5]]
-                yield _sse({"type": "sources", "events": sources, "items": items})
-
-                people_names = await _people_names_for_events(events)
-                context = "\n".join(_format_event_line(e, people_names) for e in events)
-                # Include prior turns for conversational context, then append
-                # the freshly-built RAG question as the final user turn.
-                chat_messages = list(messages[:-1]) + [{
-                    "role": "user",
-                    "content": f"Timeline events:\n{context}\n\nQuestion: {last_question}",
-                }]
-
-                async for token in _stream_tokens(TIMELINE_SYSTEM, chat_messages):
-                    yield _sse({"type": "token", "content": token})
+                async for chunk in _answer_question(messages, visible_thread_ids):
+                    yield chunk
 
         except Exception as exc:
             yield _sse({"type": "token", "content": f"[Error: {exc}]"})
