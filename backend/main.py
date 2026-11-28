@@ -447,6 +447,30 @@ async def _backfill_passage_chunks():
         print(f"[chunks] Passage backfill done: {indexed} indexed, {failed} failed", flush=True)
 
 
+def _rss_mb() -> int | None:
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except OSError:
+        return None
+    return None
+
+
+# Diagnostics for the 512 MB Fly machine's OOM kills: once RSS passes this,
+# log it with whatever background work is in flight. Quiet below it.
+_MEM_LOG_MB = int(os.getenv("MEM_LOG_MB", "250"))
+
+
+async def _memory_watchdog():
+    while True:
+        await asyncio.sleep(5)
+        rss = _rss_mb()
+        if rss is not None and rss >= _MEM_LOG_MB:
+            print(f"[mem] rss={rss}MB focus={focus.CURRENT or '-'}", flush=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Fast path: only the Mongo index creations stay synchronous because
@@ -463,12 +487,13 @@ async def lifespan(app: FastAPI):
     # focus, then sleeps until new media arrives (focus.wake()). Its own task
     # so a long backfill never holds up the migrations above. Idempotent.
     focus_task = asyncio.create_task(focus.run_worker(events_collection, storage))
+    mem_task = asyncio.create_task(_memory_watchdog())
     try:
         yield
     finally:
         # On shutdown, cancel the migrations if still running. They're
         # idempotent and the next process will re-run them.
-        for task in (bg_task, focus_task):
+        for task in (bg_task, focus_task, mem_task):
             if not task.done():
                 task.cancel()
 

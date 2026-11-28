@@ -201,6 +201,19 @@ _SWEEP_INTERVAL = 15 * 60
 
 _wake_event: asyncio.Event | None = None
 
+# What the worker is decoding right now — read by main.py's memory watchdog
+# so an OOM in the logs can be pinned to a specific image.
+CURRENT: dict = {}
+
+
+def _peek(data: bytes) -> str:
+    """Format + pixel size without decoding the pixels."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        return f"{img.format} {img.size[0]}x{img.size[1]}"
+    except Exception as exc:
+        return f"unreadable ({exc.__class__.__name__})"
+
 
 def wake() -> None:
     """Ask the worker to sweep now (called after media is added)."""
@@ -226,7 +239,11 @@ async def process_item(events_collection, storage, event_id, item: dict) -> bool
         except Exception as exc:
             print(f"[focus] download failed for {src}: {exc}", flush=True)
             return False
-        focus, faces = await asyncio.to_thread(compute_focus, data)
+        CURRENT.update({"key": src, "bytes": len(data), "info": _peek(data)})
+        try:
+            focus, faces = await asyncio.to_thread(compute_focus, data)
+        finally:
+            CURRENT.clear()
     await events_collection.update_one(
         {"_id": event_id},
         {"$set": {"media.$[m].focus": focus, "media.$[m].faces": faces}},
