@@ -396,10 +396,16 @@ async def _background_startup():
             with_vectors=False,
         )
         existing_ids = {str(p.id) for p in scroll_result[0]}
-        async for doc in events_collection.find():
-            doc_id = str(doc["_id"])
-            point_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, doc_id))
-            if point_id not in existing_ids:
+        # Walk ids only and load a full document just for the missing ones:
+        # pulling every event (descriptions, media lists) through memory on
+        # each boot left ~70 MB pinned on the 512 MB machine.
+        missing = [
+            doc["_id"] async for doc in events_collection.find({}, {"_id": 1})
+            if str(uuid.uuid5(uuid.NAMESPACE_DNS, str(doc["_id"]))) not in existing_ids
+        ]
+        for event_id in missing:
+            doc = await events_collection.find_one({"_id": event_id})
+            if doc:
                 await embedding_service.upsert_event(
                     _serialize_doc(doc),
                     owner_id=str(doc.get("owner_id")) if doc.get("owner_id") else None,
@@ -430,8 +436,16 @@ async def _backfill_passage_chunks():
         print(f"[chunks] Could not read {CHUNK_COLLECTION_NAME}: {exc}", flush=True)
         return
     indexed = failed = 0
-    async for doc in events_collection.find({}, {"media": 0, "photos": 0}):
-        if str(doc["_id"]) in done:
+    # Ids first, full documents only for the ones that need indexing — see
+    # the catch-up in _background_startup for why.
+    missing = [
+        d["_id"] async for d in events_collection.find({}, {"_id": 1})
+        if str(d["_id"]) not in done
+    ]
+    del done
+    for event_id in missing:
+        doc = await events_collection.find_one({"_id": event_id}, {"media": 0, "photos": 0})
+        if not doc:
             continue
         try:
             await embedding_service.upsert_chunks(
