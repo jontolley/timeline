@@ -28,6 +28,7 @@ unreadable image is stored as source "none" so it isn't retried forever.
 import asyncio
 import io
 import os
+import time
 
 import cv2
 import numpy as np
@@ -54,6 +55,14 @@ _PROMINENT_FRAC = 0.35      # faces < 35% of the largest face's width don't stee
 
 DEFAULT_FOCUS = {"x": 0.5, "y": 0.25}
 
+# The backfill must stay a background trickle: prod runs on one shared Fly
+# CPU, which Fly throttles when it's kept busy, slowing every request. So:
+# one OpenCV thread, cheap reduced-size JPEG decoding, and a pause after each
+# item so the worker uses at most ~1/(1+_IDLE_RATIO) of the CPU.
+cv2.setNumThreads(1)
+_IDLE_RATIO = 3.0
+_MIN_PAUSE = 0.25
+
 _detector = None
 
 
@@ -73,6 +82,12 @@ def _load_rgb(data: bytes) -> np.ndarray:
     """Decode, apply EXIF orientation (browsers + expo-image display the
     rotated image, so the focus must be in that frame), downscale, → RGB."""
     img = Image.open(io.BytesIO(data))
+    # JPEG: let the decoder skip straight to a reduced size (≥ what we need),
+    # several times cheaper than decoding full-size and shrinking.
+    w0, h0 = img.size
+    s0 = min(1.0, _SHORT_DIM / min(w0, h0), _LONG_DIM / max(w0, h0))
+    if s0 < 1.0:
+        img.draft("RGB", (max(1, int(w0 * s0)), max(1, int(h0 * s0))))
     img = ImageOps.exif_transpose(img)
     img = img.convert("RGB")
     w, h = img.size
@@ -237,11 +252,14 @@ async def sweep(events_collection, storage, skip: set | None = None) -> int:
                     continue
                 if item.get("key") in skip:
                     continue
+                started = time.monotonic()
                 if await process_item(events_collection, storage, doc["_id"], item):
                     done += 1
                     progressed = True
                 else:
                     skip.add(item.get("key"))
+                # Pace the work so requests keep the CPU (see _IDLE_RATIO).
+                await asyncio.sleep(max(_MIN_PAUSE, (time.monotonic() - started) * _IDLE_RATIO))
         if not progressed:
             return done
 
