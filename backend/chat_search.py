@@ -34,6 +34,9 @@ RERANK_MODEL = os.getenv("ANTHROPIC_RERANK_MODEL") or "claude-haiku-5-5"
 _POOL_SIZE = 20          # per retriever
 _RERANK_POOL = 30        # fused candidates handed to the reranker
 _RRF_K = 60
+# get_event cap: imported documents can run to hundreds of KB, far more
+# than an answer needs and enough to swamp the model's context.
+_GET_EVENT_MAX_CHARS = 20000
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +116,8 @@ def format_event(
     description = " ".join((e.get("description") or "").split())
     if description:
         if max_chars is not None and len(description) > max_chars:
-            shown = description[:max_chars].rstrip() + "… [truncated — use get_event for the rest]"
+            more = "use get_event for the rest" if max_chars < _GET_EVENT_MAX_CHARS else "the rest is not shown"
+            shown = description[:max_chars].rstrip() + f"… [truncated — {more}]"
             lines.append("  " + shown)
             if passage and " ".join(passage.split()) not in description[:max_chars]:
                 lines.append("  Matching passage: " + " ".join(passage.split()))
@@ -490,6 +494,6 @@ async def run_tool(name: str, args: dict, visible_thread_ids: list, sources: Sou
             return "No memory with that id."
         sources.add(doc, 3.0)
         names = await people_names_for_events([doc])
-        return format_event(doc, names, max_chars=None)
+        return format_event(doc, names, max_chars=_GET_EVENT_MAX_CHARS)
 
     raise ValueError(f"Unknown tool {name!r}.")

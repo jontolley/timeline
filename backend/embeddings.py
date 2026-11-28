@@ -199,27 +199,36 @@ class EmbeddingService:
         await self.delete_chunks(event_id)
         # Embed + upsert in small batches so memory stays flat however long
         # the note is.
-        for base in range(0, len(passages), _EMBED_BATCH):
-            batch = passages[base:base + _EMBED_BATCH]
-            vectors = await self.embed_many([f"{header} {p}".strip() for p in batch])
-            await self.qdrant.upsert(
-                collection_name=CHUNK_COLLECTION_NAME,
-                points=[
-                    PointStruct(
-                        id=_chunk_point_id(event_id, base + i),
-                        vector=vec,
-                        payload={
-                            "event_id": event_id,
-                            "thread_id": str(thread_id) if thread_id is not None else None,
-                            "owner_id": str(owner) if owner is not None else None,
-                            "chunk": base + i,
-                            "text": batch[i],
-                            "version": CHUNK_VERSION,
-                        },
-                    )
-                    for i, vec in enumerate(vectors)
-                ],
-            )
+        try:
+            for base in range(0, len(passages), _EMBED_BATCH):
+                batch = passages[base:base + _EMBED_BATCH]
+                vectors = await self.embed_many([f"{header} {p}".strip() for p in batch])
+                await self.qdrant.upsert(
+                    collection_name=CHUNK_COLLECTION_NAME,
+                    points=[
+                        PointStruct(
+                            id=_chunk_point_id(event_id, base + i),
+                            vector=vec,
+                            payload={
+                                "event_id": event_id,
+                                "thread_id": str(thread_id) if thread_id is not None else None,
+                                "owner_id": str(owner) if owner is not None else None,
+                                "chunk": base + i,
+                                "text": batch[i],
+                                "version": CHUNK_VERSION,
+                            },
+                        )
+                        for i, vec in enumerate(vectors)
+                    ],
+                )
+        except Exception:
+            # A half-written set would look "done" to chunked_event_ids and
+            # never be retried; clear it so the next backfill picks it up.
+            try:
+                await self.delete_chunks(event_id)
+            except Exception:
+                pass
+            raise
 
     async def delete_chunks(self, event_id: str):
         await self.qdrant.delete(
