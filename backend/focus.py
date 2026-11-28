@@ -43,12 +43,16 @@ except Exception:  # pragma: no cover
 
 _MODEL_PATH = os.path.join(os.path.dirname(__file__), "models_cv", "face_detection_yunet_2023mar.onnx")
 
-# Detection works on a downscaled copy (shorter side ≤ 1024, longer ≤ 2048)
-# — plenty for small faces, and keeps memory / CPU small on the 512 MB Fly
-# machine. Sizing by the shorter side keeps very tall / wide photos from
-# shrinking their faces below what the detector can see.
-_SHORT_DIM = 1024
-_LONG_DIM = 2048
+# Detection works on a downscaled copy (sizes below). Sizing by the shorter
+# side keeps very tall / wide photos from shrinking their faces below what
+# the detector can see.
+# Detection size. YuNet's memory scales with its input: measured +121 MB at a
+# 1024px short side vs +51 MB at 640, and the 512 MB Fly machine was being
+# OOM-killed with the detector resident. 640 still resolves the smallest
+# faces we keep (_MIN_FACE_FRAC of 640 ≈ 13px), and focus is stored as
+# fractions, so results don't depend on it.
+_SHORT_DIM = 640
+_LONG_DIM = 1280
 _SCORE_THRESHOLD = 0.75
 _MIN_FACE_FRAC = 0.02       # ignore faces narrower than this fraction of the shorter side
 _PROMINENT_FRAC = 0.35      # faces < 35% of the largest face's width don't steer focus
@@ -72,6 +76,22 @@ def _get_detector(w: int, h: int):
         _detector = cv2.FaceDetectorYN.create(_MODEL_PATH, "", (w, h), _SCORE_THRESHOLD, 0.3, 50)
     _detector.setInputSize((w, h))
     return _detector
+
+
+def _release_detector() -> None:
+    """Drop the face model between sweeps and hand its buffers back to the
+    OS, so an idle worker doesn't hold ~50 MB on the 512 MB machine."""
+    global _detector
+    if _detector is None:
+        return
+    _detector = None
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
 
 
 def _clamp(v: float) -> float:
@@ -296,6 +316,7 @@ async def run_worker(events_collection, storage) -> None:
             raise
         except Exception as exc:
             print(f"[focus] sweep error: {exc}", flush=True)
+        _release_detector()
         try:
             await asyncio.wait_for(_wake_event.wait(), timeout=_SWEEP_INTERVAL)
         except asyncio.TimeoutError:
