@@ -14,7 +14,8 @@
         "tinted": "./assets/icon-tinted.png"
       },
       "supportsTablet": true,
-      "bundleIdentifier": "app.hindsite.mobile"
+      "bundleIdentifier": "app.hindsite.mobile",
+      "buildNumber": "2"
     },
     "android": {
       "package": "app.hindsite.mobile"
