@@ -13,9 +13,9 @@
         "dark": "./assets/icon-dark.png",
         "tinted": "./assets/icon-tinted.png"
       },
-      "supportsTablet": true,
+      "supportsTablet": false,
       "bundleIdentifier": "app.hindsite.mobile",
-      "buildNumber": "3",
+      "buildNumber": "4",
       "appleTeamId": "BVSVZN6GVA",
       "config": {
         "usesNonExemptEncryption": false

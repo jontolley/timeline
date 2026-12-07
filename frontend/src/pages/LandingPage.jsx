@@ -105,7 +105,10 @@ export default function LandingPage({ onEnter }) {
 
         <div className="hs-footer-bottom">
           <span>© {new Date().getFullYear()} Hindsite · Look back, on purpose.</span>
-          <a href="/privacy" className="hs-footer-link">Privacy</a>
+          <span className="hs-footer-links">
+            <a href="/privacy" className="hs-footer-link">Privacy</a>
+            <a href="/support" className="hs-footer-link">Support</a>
+          </span>
         </div>
       </footer>
     </div>

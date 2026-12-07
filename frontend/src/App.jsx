@@ -12,6 +12,7 @@ import LoginView from './pages/LoginView'
 import LandingPage from './pages/LandingPage'
 import UnauthorizedView from './pages/UnauthorizedView'
 import PrivacyView from './pages/PrivacyView'
+import SupportView from './pages/SupportView'
 import NotFoundView from './pages/NotFoundView'
 import ErrorBoundary from './components/ErrorBoundary'
 import { useAuthStore, useThreadStore } from './store'
@@ -21,6 +22,7 @@ function UnauthedShell() {
   const pathname = typeof window !== 'undefined' ? window.location.pathname : '/'
   const isUnauthorized = pathname === '/unauthorized'
   const isPrivacy = pathname === '/privacy'
+  const isSupport = pathname === '/support'
   const unauthorizedEmail = isUnauthorized
     ? new URLSearchParams(window.location.search).get('email') || ''
     : ''
@@ -37,6 +39,7 @@ function UnauthedShell() {
   // Hindsite" link uses a full-page <a href="/"> to return. Placed after
   // the useState calls so the hook order stays consistent across renders.
   if (isPrivacy) return <PrivacyView />
+  if (isSupport) return <SupportView />
 
   const clearUnauthorizedUrl = () => {
     if (typeof window !== 'undefined' && window.history?.replaceState) {
@@ -126,6 +129,7 @@ export default function App() {
             <Route path="/settings" element={<SettingsView />} />
             <Route path="/about" element={<AboutView />} />
             <Route path="/privacy" element={<PrivacyView />} />
+            <Route path="/support" element={<SupportView />} />
             {/* Old pre-Settings paths redirect to the matching tab. */}
             <Route path="/people" element={<Navigate to="/settings?tab=people" replace />} />
             <Route path="/backup" element={<Navigate to="/settings?tab=threads" replace />} />

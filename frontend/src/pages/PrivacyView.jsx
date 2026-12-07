@@ -4,7 +4,7 @@
 
 import { useEffect } from 'react'
 
-const LAST_UPDATED = '2026-11-03'
+const LAST_UPDATED = '2026-12-06'
 
 /* Hindsite brandmark + wordmark, matching the Topbar version exactly so
  * the privacy page reads as a real Hindsite page rather than a stranded
@@ -63,6 +63,7 @@ export default function PrivacyView() {
         <ul>
           <li>Your email address, used to sign you in.</li>
           <li>Your name and profile picture, only if you choose "Continue with Google" to sign in (these come from your Google account claims).</li>
+          <li>If you use Sign in with Apple in the iPhone app: an identifier Apple gives Hindsite for your Apple ID, your name if you choose to share it, and a token Hindsite uses to revoke that sign-in when you delete your account.</li>
           <li>Everything you choose to log: events you create, descriptions, dates, locations, tags, photos, videos, audio clips, and the names of people you tag.</li>
           <li>A signed session token so you stay signed in between visits: a cookie on the website, or an entry in the iOS Keychain in the iPhone app.</li>
           <li>For each place you're signed in: the browser or app identifier your device sends (for example "Chrome on macOS" or "Hindsite app on iPhone"), when you signed in there, and roughly when it was last used. This is what lets you see and sign out your devices under Settings → Devices, and it's deleted when that device signs out or goes unused for 90 days.</li>
@@ -134,7 +135,7 @@ export default function PrivacyView() {
           <li>You can delete any event at any time. Deleting an event also removes its photos/videos/audio from R2 and its vector embedding from Qdrant.</li>
           <li>You can export any thread you own (with its events and the people referenced) to a JSON file from <em>Settings → Threads → Export</em>.</li>
           <li>You can see everywhere you're signed in and sign any device out from <em>Settings → Devices</em>. Signing out ends that session on the server, not just on the device.</li>
-          <li>If you want your entire account deleted, email the address at the bottom of this page and I'll remove the account along with all events, media, people, threads, and embeddings tied to it.</li>
+          <li>You can delete your entire account yourself: in the iPhone app under <em>Account → Delete account</em>, or on the website under <em>Settings → Devices → Delete account</em>. This permanently removes the account along with all events, media, people, threads, and embeddings tied to it. You can also email the address at the bottom of this page and I'll do it for you.</li>
         </ul>
       </section>
 
@@ -147,6 +148,8 @@ export default function PrivacyView() {
         <ul>
           <li>Your sign-in token is stored in the iOS Keychain on your phone, and removed when you sign out.</li>
           <li>The app only reads the photos you pick, either in its photo picker or by choosing "Hindsite" in another app's share sheet. Shared photos are copied into the app just long enough to upload, then deleted from the phone's app storage.</li>
+          <li>Location is used only when you add your current place to a moment, and only with your permission. The place's name and coordinates are saved with that moment.</li>
+          <li>Before you first use the app, it asks your permission to send your content to the AI providers listed above. If you don't agree, you're signed out and nothing is sent.</li>
           <li>The app contains no analytics, advertising, or tracking SDKs.</li>
         </ul>
       </section>
