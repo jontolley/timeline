@@ -32,6 +32,7 @@ from auth import (
     SESSION_IDLE_SECONDS,
     SESSION_SECRET,
     create_session,
+    demo_login_code,
     generate_login_code,
     hash_login_code,
     is_allowed,
@@ -198,7 +199,8 @@ async def request_code(body: CodeRequest, request: Request):
             if (now - created).total_seconds() < LOGIN_CODE_RESEND_INTERVAL_SECONDS:
                 return {"ok": True}
 
-    code = generate_login_code()
+    demo_code = demo_login_code(email)
+    code = demo_code or generate_login_code()
     await auth_codes_collection.replace_one(
         {"email": email},
         {
@@ -210,6 +212,8 @@ async def request_code(body: CodeRequest, request: Request):
         },
         upsert=True,
     )
+    if demo_code:
+        return {"ok": True}
     try:
         await send_login_code(email, code)
     except Exception as exc:

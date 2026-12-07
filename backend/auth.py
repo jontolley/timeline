@@ -56,6 +56,27 @@ LOGIN_CODE_TTL_SECONDS = 60 * 15
 LOGIN_CODE_RESEND_INTERVAL_SECONDS = 60
 LOGIN_CODE_MAX_ATTEMPTS = 5
 
+# App Store review account. Apple's reviewers can't read our login emails, so
+# this one invited address signs in with a fixed 6-digit code instead (set
+# both as Fly secrets; unset either to turn it off). It still goes through
+# request-code / exchange-code, so the TTL, attempt limit and per-IP rate
+# limit all apply, and the account is an ordinary invited user with its own
+# data. No email is sent for it.
+DEMO_LOGIN_EMAIL = os.getenv("DEMO_LOGIN_EMAIL", "").strip().lower()
+DEMO_LOGIN_CODE = os.getenv("DEMO_LOGIN_CODE", "").strip()
+
+
+def demo_login_code(email: str) -> Optional[str]:
+    """The fixed code for the review account, else None."""
+    if (
+        DEMO_LOGIN_EMAIL
+        and len(DEMO_LOGIN_CODE) == 6
+        and DEMO_LOGIN_CODE.isdigit()
+        and hmac.compare_digest(email.strip().lower(), DEMO_LOGIN_EMAIL)
+    ):
+        return DEMO_LOGIN_CODE
+    return None
+
 _signer = URLSafeTimedSerializer(SESSION_SECRET, salt="timeline-auth")
 
 
