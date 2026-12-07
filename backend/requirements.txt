@@ -16,3 +16,4 @@ Pillow
 pillow-heif
 opencv-python-headless
 numpy
+pyjwt[crypto]

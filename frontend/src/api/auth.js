@@ -58,3 +58,19 @@ export async function revokeSession(id) {
   // 404 means it's already gone (expired, or signed out elsewhere) — same outcome.
   if (!res.ok && res.status !== 404) throw new Error('Failed to sign out that device')
 }
+
+// What deleting the account would remove: { email, events, people, media }.
+export async function accountFootprint() {
+  const res = await http(`${BASE}/account/footprint`)
+  if (!res.ok) throw new Error('Failed to load your account details')
+  return res.json()
+}
+
+// Deletes the account and everything in it, and ends every session.
+export async function deleteAccount() {
+  const res = await http(`${BASE}/account`, { method: 'DELETE' })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.detail || 'Failed to delete your account')
+  }
+}

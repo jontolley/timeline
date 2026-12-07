@@ -4168,6 +4168,20 @@ ol.sources-cited {
   margin: 0 0 26px;
 }
 .hs-well-intro strong { color: var(--ink); font-weight: 500; }
+
+/* Settings → Devices: the delete-account block, set apart below the list. */
+.hs-delete-account {
+  margin-top: 40px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.hs-delete-account .hs-well-intro { margin-bottom: 14px; }
+.hs-delete-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--danger);
+  margin: 0 0 6px;
+}
 .hs-well-intro code {
   font-family: var(--font-mono);
   font-size: 12.5px;

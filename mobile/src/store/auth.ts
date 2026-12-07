@@ -3,11 +3,15 @@ import * as SecureStore from 'expo-secure-store'
 import * as Crypto from 'expo-crypto'
 import * as Linking from 'expo-linking'
 import * as WebBrowser from 'expo-web-browser'
+import * as AppleAuthentication from 'expo-apple-authentication'
 import { getAuthToken, setAuthToken, setUnauthorizedHandler } from '../api/client'
 import {
   GOOGLE_REDIRECT,
+  appleSignIn,
+  deleteAccount as deleteAccountRequest,
   exchangeCode,
   fetchMe,
+  giveAiConsent,
   googleAppExchange,
   googleStartUrl,
   logout,
@@ -22,7 +26,15 @@ import {
 const TOKEN_KEY = 'hindsite_session_token'
 const USER_KEY = 'hindsite_user'
 
-export type User = { email: string; role: string; user_id: string }
+// ai_consent: false = the server says this account hasn't agreed to the AI
+// data sharing yet (show the consent screen); undefined = unknown, e.g. an
+// offline launch from an older cached profile.
+export type User = { email: string; role: string; user_id: string; ai_consent?: boolean }
+
+// Result of the Apple button: signed in, backed out, or the Apple ID isn't
+// linked to an invited account yet — the login screen then asks for the
+// invited email and passes linkToken along with its code.
+export type AppleResult = { kind: 'signedIn' } | { kind: 'cancelled' } | { kind: 'link'; linkToken: string }
 export type AuthStatus = 'loading' | 'authed' | 'anon'
 
 type AuthState = {
@@ -34,7 +46,14 @@ type AuthState = {
   // Step 1 of sign-in: email a 6-digit code.
   sendCode: (email: string) => Promise<void>
   // Step 2: exchange the code for a token, persist it, and load the user.
-  verifyCode: (email: string, code: string) => Promise<void>
+  // With an Apple linkToken, this also links that Apple ID to the account.
+  verifyCode: (email: string, code: string, appleLinkToken?: string) => Promise<void>
+  // Native Sign in with Apple. Throws with a user-facing message on failure.
+  signInWithApple: () => Promise<AppleResult>
+  // Record the one-time AI data-sharing permission.
+  acceptAiConsent: () => Promise<void>
+  // Delete the account server-side, then clear everything local.
+  deleteAccount: () => Promise<void>
   // Google, via the web OAuth flow in a browser sheet. Resolves false if the
   // user backed out, throws with a user-facing message on failure.
   signInWithGoogle: () => Promise<boolean>
@@ -42,7 +61,12 @@ type AuthState = {
 }
 
 function toUser(me: Me, fallbackEmail = ''): User {
-  return { email: me.email ?? fallbackEmail, role: me.role ?? 'user', user_id: me.user_id ?? '' }
+  return {
+    email: me.email ?? fallbackEmail,
+    role: me.role ?? 'user',
+    user_id: me.user_id ?? '',
+    ai_consent: me.ai_consent,
+  }
 }
 
 async function readCachedUser(): Promise<User | null> {
@@ -118,10 +142,60 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await requestCode(email.trim().toLowerCase())
   },
 
-  verifyCode: async (email: string, code: string) => {
+  verifyCode: async (email: string, code: string, appleLinkToken?: string) => {
     const normalized = email.trim().toLowerCase()
-    const { token } = await exchangeCode(normalized, code.trim())
+    const { token } = await exchangeCode(normalized, code.trim(), appleLinkToken)
     await completeSignIn(token, normalized)
+  },
+
+  signInWithApple: async () => {
+    // Apple gets the SHA-256 of a random nonce and puts it in the identity
+    // token; the backend gets the raw value and checks they match.
+    const rawNonce = `${Crypto.randomUUID()}${Crypto.randomUUID()}`
+    const hashedNonce = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, rawNonce)
+    let credential: AppleAuthentication.AppleAuthenticationCredential
+    try {
+      credential = await AppleAuthentication.signInAsync({
+        requestedScopes: [
+          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
+          AppleAuthentication.AppleAuthenticationScope.EMAIL,
+        ],
+        nonce: hashedNonce,
+      })
+    } catch (e) {
+      if ((e as { code?: string }).code === 'ERR_REQUEST_CANCELED') return { kind: 'cancelled' }
+      throw new Error('Apple sign-in didn’t work. Please try again.')
+    }
+    if (!credential.identityToken) throw new Error('Apple sign-in didn’t work. Please try again.')
+    const name = [credential.fullName?.givenName, credential.fullName?.familyName].filter(Boolean).join(' ')
+    const result = await appleSignIn({
+      identity_token: credential.identityToken,
+      nonce: rawNonce,
+      authorization_code: credential.authorizationCode,
+      full_name: name || null,
+    })
+    if ('link_required' in result) return { kind: 'link', linkToken: result.link_token }
+    await completeSignIn(result.token, result.email)
+    return { kind: 'signedIn' }
+  },
+
+  acceptAiConsent: async () => {
+    await giveAiConsent()
+    const user = get().user
+    if (user) {
+      const next = { ...user, ai_consent: true }
+      await cacheUser(next)
+      set({ user: next })
+    }
+  },
+
+  deleteAccount: async () => {
+    await deleteAccountRequest()
+    // The server already ended every session; just clear the local copy.
+    await SecureStore.deleteItemAsync(TOKEN_KEY)
+    await SecureStore.deleteItemAsync(USER_KEY)
+    setAuthToken(null)
+    set({ status: 'anon', user: null })
   },
 
   signInWithGoogle: async () => {

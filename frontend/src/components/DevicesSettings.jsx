@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { listSessions, revokeSession } from '../api/auth'
+import { accountFootprint, deleteAccount, listSessions, revokeSession } from '../api/auth'
 import { useAuthStore } from '../store'
 import { useConfirm } from '../lib/confirm'
 import { LaptopIcon, PhoneIcon, TabletIcon } from './Icons'
@@ -75,6 +75,38 @@ export default function DevicesSettings() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  // Two confirmations, the first naming what will go. Success ends every
+  // session server-side; signOut() then clears this browser's state.
+  const deleteMyAccount = async () => {
+    const fp = await accountFootprint().catch(() => null)
+    const what = fp
+      ? `${fp.events} ${fp.events === 1 ? 'moment' : 'moments'}, ${fp.media} photos and files, and ${fp.people} ${fp.people === 1 ? 'person' : 'people'}`
+      : 'all your moments, photos and files, and people'
+    const first = await confirm({
+      title: 'Delete your Hindsite account?',
+      body: `This permanently deletes ${what}, plus your threads, including any you share with others.`,
+      confirmLabel: 'Continue',
+      danger: true,
+    })
+    if (!first) return
+    const second = await confirm({
+      title: 'This can’t be undone',
+      body: 'Your account and everything in it will be gone for good, on every device.',
+      confirmLabel: 'Delete my account',
+      danger: true,
+    })
+    if (!second) return
+    setBusy(true)
+    setError(null)
+    try {
+      await deleteAccount()
+      await signOut()
+    } catch (err) {
+      setError(err.message)
+      setBusy(false)
+    }
+  }
 
   const others = (sessions || []).filter((s) => !s.current)
   const hasCurrent = (sessions || []).some((s) => s.current)
@@ -197,6 +229,17 @@ export default function DevicesSettings() {
               </article>
             )
           })}
+        </div>
+
+        <div className="hs-delete-account">
+          <h2 className="hs-delete-title">Delete account</h2>
+          <p className="hs-well-intro">
+            Permanently delete your Hindsite account with all of its moments, photos and files, people and
+            threads. You'll be signed out everywhere.
+          </p>
+          <button type="button" className="btn btn-danger" onClick={deleteMyAccount} disabled={busy}>
+            Delete account…
+          </button>
         </div>
       </div>
     </>

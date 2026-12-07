@@ -5,9 +5,11 @@ import os
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import Optional
 from urllib.parse import quote, urlencode
 
 import httpx
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from pymongo import ReturnDocument
@@ -28,6 +30,7 @@ from auth import (
     SESSION_COOKIE_MAX_AGE,
     SESSION_COOKIE_NAME,
     SESSION_IDLE_SECONDS,
+    SESSION_SECRET,
     create_session,
     generate_login_code,
     hash_login_code,
@@ -172,6 +175,9 @@ class CodeRequest(BaseModel):
 class CodeExchange(BaseModel):
     email: EmailStr
     code: str
+    # From /apple/app-signin when the Apple ID wasn't linked yet: proving the
+    # invited email with this code also links that Apple ID to the account.
+    apple_link_token: Optional[str] = None
 
 
 @router.post("/request-code")
@@ -242,6 +248,8 @@ async def exchange_code(body: CodeExchange, request: Request):
         raise invalid
 
     await auth_codes_collection.delete_one({"email": email})
+    if body.apple_link_token:
+        await _link_apple_id(body.apple_link_token, email)
     token = await create_session(email, request.headers.get("user-agent"))
     return {"token": token, "email": email}
 
@@ -249,7 +257,7 @@ async def exchange_code(body: CodeExchange, request: Request):
 @router.get("/me")
 async def me(request: Request):
     if AUTH_DISABLED:
-        return {"authenticated": True, "email": "dev@local", "role": "admin"}
+        return {"authenticated": True, "email": "dev@local", "role": "admin", "ai_consent": True}
     token = token_from_request(request)
     if not token:
         return {"authenticated": False}
@@ -263,7 +271,128 @@ async def me(request: Request):
         "user_id": str(doc["_id"]),
         "name": doc.get("name"),
         "picture_url": doc.get("picture_url"),
+        "ai_consent": bool(doc.get("ai_consent_at")),
     }
+
+
+# ---------------------------------------------------------------------------
+# AI data-sharing consent (App Store rule 5.1.2: ask before sending personal
+# data to third-party AI). The iOS app asks once per account after sign-in.
+# ---------------------------------------------------------------------------
+
+@router.post("/ai-consent")
+async def ai_consent(user=Depends(require_auth)):
+    now = datetime.now(timezone.utc)
+    await users_collection.update_one({"_id": user["_id"]}, {"$set": {"ai_consent_at": now}})
+    return {"ok": True, "ai_consent": True}
+
+
+# ---------------------------------------------------------------------------
+# Self-service account deletion (App Store rule 5.1.1(v)). Same cascade as the
+# admin delete in routes/users.py.
+# ---------------------------------------------------------------------------
+
+@router.get("/account/footprint")
+async def account_footprint(user=Depends(require_auth)):
+    from routes.users import _user_footprint
+    return {"email": user["email"], **await _user_footprint(user["_id"])}
+
+
+@router.delete("/account")
+async def delete_account(response: Response, user=Depends(require_auth)):
+    from routes.users import delete_user_cascade, ensure_not_last_admin
+    target = await users_collection.find_one({"_id": user["_id"]})
+    if not target:
+        raise HTTPException(status_code=404, detail="Account not found")
+    try:
+        await ensure_not_last_admin(target)
+    except HTTPException:
+        raise HTTPException(
+            status_code=400,
+            detail="You're the only admin. Make someone else an admin before deleting your account.",
+        )
+    result = await delete_user_cascade(target)
+    print(f"[auth] account self-deleted: {result}", flush=True)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Sign in with Apple (iOS app). See apple.py. Hindsite stays invite-only: an
+# Apple ID only gets a session once it's linked to an invited user, either by
+# a matching verified email or by proving the invited email with a code.
+# ---------------------------------------------------------------------------
+
+APPLE_LINK_TTL_SECONDS = 15 * 60
+_apple_link_signer = URLSafeTimedSerializer(SESSION_SECRET, salt="apple-link")
+_apple_pending = users_collection.database["apple_pending_links"]
+
+
+class AppleSignIn(BaseModel):
+    identity_token: str
+    nonce: str
+    authorization_code: Optional[str] = None
+    full_name: Optional[str] = None
+
+
+async def _remember_apple(user_id, sub: str, refresh_token: Optional[str], full_name: Optional[str]):
+    updates = {"apple_sub": sub}
+    if refresh_token:
+        updates["apple_refresh_token"] = refresh_token
+    user = await users_collection.find_one({"_id": user_id}, {"name": 1})
+    if full_name and user is not None and not user.get("name"):
+        updates["name"] = full_name.strip()[:120]
+    await users_collection.update_one({"_id": user_id}, {"$set": updates})
+
+
+@router.post("/apple/app-signin")
+async def apple_app_signin(body: AppleSignIn, request: Request):
+    import apple
+
+    claims = await apple.verify_identity_token(body.identity_token, body.nonce)
+    sub = claims["sub"]
+    refresh_token = await apple.exchange_authorization_code(body.authorization_code or "")
+    user_agent = request.headers.get("user-agent")
+
+    user = await users_collection.find_one({"apple_sub": sub})
+    if not user:
+        email = apple.verified_email(claims)
+        if email and await is_allowed(email):
+            user = await users_collection.find_one({"email": email})
+    if user:
+        await _remember_apple(user["_id"], sub, refresh_token, body.full_name)
+        token = await create_session(user["email"], user_agent)
+        return {"token": token, "email": user["email"]}
+
+    # Not linked yet: park the Apple details and let the app prove the
+    # invited email with a login code (exchange-code + apple_link_token).
+    link_id = secrets.token_urlsafe(24)
+    await _apple_pending.insert_one({
+        "_id": link_id,
+        "sub": sub,
+        "refresh_token": refresh_token,
+        "full_name": body.full_name,
+        "expires_at": datetime.now(timezone.utc) + timedelta(seconds=APPLE_LINK_TTL_SECONDS),
+    })
+    return {"link_required": True, "link_token": _apple_link_signer.dumps(link_id)}
+
+
+async def _link_apple_id(link_token: str, email: str) -> None:
+    """Attach a parked Apple ID to the user who just proved `email`."""
+    try:
+        link_id = _apple_link_signer.loads(link_token, max_age=APPLE_LINK_TTL_SECONDS)
+    except (BadSignature, SignatureExpired):
+        raise HTTPException(status_code=400, detail="Apple sign-in expired. Please try again.")
+    pending = await _apple_pending.find_one_and_delete({"_id": link_id})
+    if not pending:
+        raise HTTPException(status_code=400, detail="Apple sign-in expired. Please try again.")
+    user = await users_collection.find_one({"email": email})
+    if not user:
+        raise HTTPException(status_code=400, detail="Invalid or expired code")
+    other = await users_collection.find_one({"apple_sub": pending["sub"], "_id": {"$ne": user["_id"]}})
+    if other:
+        raise HTTPException(status_code=409, detail="That Apple ID is already linked to another Hindsite account.")
+    await _remember_apple(user["_id"], pending["sub"], pending.get("refresh_token"), pending.get("full_name"))
 
 
 # ---------------------------------------------------------------------------

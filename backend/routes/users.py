@@ -139,13 +139,31 @@ async def delete_user(user_id: str, admin=Depends(require_admin)):
         raise HTTPException(status_code=404, detail="User not found")
     if str(target["_id"]) == str(admin["_id"]):
         raise HTTPException(status_code=400, detail="You can't delete yourself")
+    await ensure_not_last_admin(target)
+    return await delete_user_cascade(target)
+
+
+async def ensure_not_last_admin(target: dict) -> None:
+    """400 if deleting `target` would leave Hindsite with no admin."""
     if target.get("role") == "admin":
         admin_count = await users_collection.count_documents({"role": "admin"})
         if admin_count <= 1:
             raise HTTPException(status_code=400, detail="Cannot delete the last admin")
 
+
+async def delete_user_cascade(target: dict) -> dict:
+    """Delete a user and everything they own: R2 media, Qdrant points, events,
+    people, threads, subscriptions, sessions, then the user record. Used by the
+    admin delete and by self-service account deletion (`DELETE /api/auth/account`).
+    Callers check permissions and the last-admin rule first."""
     owner_id = target["_id"]
     counts = await _user_footprint(owner_id)
+
+    # 0) A linked Apple ID's tokens must be revoked when the account goes
+    # (App Store rule for Sign in with Apple). Best-effort.
+    if target.get("apple_refresh_token"):
+        import apple
+        await apple.revoke_refresh_token(target["apple_refresh_token"])
 
     # 1) Delete every R2 object referenced by this user's events.
     media_deleted = 0

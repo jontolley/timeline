@@ -3,7 +3,7 @@
     "name": "Hindsite",
     "slug": "hindsite",
     "scheme": "hindsite",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "orientation": "default",
     "userInterfaceStyle": "automatic",
     "icon": "./assets/icon.png",
@@ -15,16 +15,18 @@
       },
       "supportsTablet": true,
       "bundleIdentifier": "app.hindsite.mobile",
-      "buildNumber": "2",
+      "buildNumber": "3",
       "appleTeamId": "BVSVZN6GVA",
       "config": {
         "usesNonExemptEncryption": false
-      }
+      },
+      "usesAppleSignIn": true
     },
     "android": {
       "package": "app.hindsite.mobile"
     },
     "plugins": [
+      "./plugins/withReleaseBuild",
       "expo-router",
       [
         "expo-splash-screen",
@@ -35,7 +37,12 @@
           }
         }
       ],
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
       [
         "expo-image-picker",
         {
@@ -57,7 +64,13 @@
         }
       ],
       "expo-web-browser",
-      "expo-video",
+      [
+        "expo-video",
+        {
+          "supportsBackgroundPlayback": false,
+          "supportsPictureInPicture": false
+        }
+      ],
       "expo-maps",
       [
         "expo-location",
@@ -65,13 +78,15 @@
           "locationWhenInUsePermission": "Hindsite uses your location to fill in where a new moment happened.",
           "locationAlwaysAndWhenInUsePermission": false,
           "locationAlwaysPermission": false,
-          "locationFullAccuracyPermission": false
+          "locationFullAccuracyPermission": false,
+          "motionUsagePermission": false
         }
       ],
       [
         "expo-audio",
         {
-          "microphonePermission": "Hindsite uses the microphone to record voice notes for your moments."
+          "microphonePermission": "Hindsite uses the microphone to record voice notes for your moments.",
+          "enableBackgroundPlayback": false
         }
       ],
       [

@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useState } from 'react'
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native'
+import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native'
 import { Text } from '@/components/Text'
 import Constants from 'expo-constants'
 import { useFocusEffect, useRouter } from 'expo-router'
+import { fetchFootprint } from '@/api/auth'
 import { listPeople } from '@/api/people'
 import { listThreads } from '@/api/threads'
 import { Avatar, Icon, RowIcon } from '@/components/ui'
@@ -48,6 +49,7 @@ export default function AccountScreen() {
   const styles = useMemo(() => makeStyles(t), [t])
   const user = useAuthStore((s) => s.user)
   const signOut = useAuthStore((s) => s.signOut)
+  const deleteAccount = useAuthStore((s) => s.deleteAccount)
   const pref = useAppearanceStore((s) => s.pref)
   const setPref = useAppearanceStore((s) => s.setPref)
 
@@ -76,6 +78,55 @@ export default function AccountScreen() {
       // The auth guard in _layout swaps the whole tree to /login on its own.
       { text: 'Sign Out', style: 'destructive', onPress: () => void signOut() },
     ])
+  }
+
+  // Two steps: a warning with what will go, then typing DELETE. On success
+  // the auth store goes anon and the _layout guard shows /login.
+  const [deleting, setDeleting] = useState(false)
+  const runDelete = async () => {
+    setDeleting(true)
+    try {
+      await deleteAccount()
+    } catch (e) {
+      setDeleting(false)
+      haptic.error()
+      Alert.alert('Account not deleted', e instanceof Error ? e.message : 'Please try again.')
+    }
+  }
+  const confirmDelete = async () => {
+    haptic.warning()
+    const fp = await fetchFootprint().catch(() => null)
+    const what = fp
+      ? `${fp.events} ${fp.events === 1 ? 'moment' : 'moments'}, ${fp.media} photos and files, ${fp.people} ${fp.people === 1 ? 'person' : 'people'}`
+      : 'all your moments, photos and files, people'
+    Alert.alert(
+      'Delete your account?',
+      `This permanently deletes ${what}, and your threads, including any you share with others. It can’t be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Continue',
+          style: 'destructive',
+          onPress: () =>
+            Alert.prompt(
+              'Type DELETE to confirm',
+              undefined,
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Delete Account',
+                  style: 'destructive',
+                  onPress: (value?: string) => {
+                    if ((value ?? '').trim().toUpperCase() === 'DELETE') void runDelete()
+                    else Alert.alert('Account not deleted', 'Type DELETE to confirm.')
+                  },
+                },
+              ],
+              'plain-text',
+            ),
+        },
+      ],
+    )
   }
 
   return (
@@ -190,6 +241,19 @@ export default function AccountScreen() {
         >
           <Text style={styles.signOutText}>Sign out</Text>
         </Pressable>
+
+        <Pressable
+          style={({ pressed }) => [styles.deleteRow, (pressed || deleting) && styles.pressed]}
+          onPress={() => void confirmDelete()}
+          disabled={deleting}
+          accessibilityRole="button"
+        >
+          {deleting ? (
+            <ActivityIndicator color={t.danger} />
+          ) : (
+            <Text style={styles.deleteText}>Delete account</Text>
+          )}
+        </Pressable>
       </ScrollView>
     </View>
   )
@@ -271,5 +335,7 @@ function makeStyles(t: Theme) {
     pressed: { opacity: 0.6 },
     signOut: { height: 56, alignItems: 'center', justifyContent: 'center' },
     signOutText: { fontFamily: font.heavy, fontSize: 17, color: t.danger },
+    deleteRow: { height: 44, alignItems: 'center', justifyContent: 'center' },
+    deleteText: { fontFamily: font.semibold, fontSize: 15, color: t.danger },
   })
 }

@@ -36,7 +36,10 @@ export default function RootLayout() {
   const status = useAuthStore((s) => s.status)
   const init = useAuthStore((s) => s.init)
   const initAppearance = useAppearanceStore((s) => s.init)
-  const authed = status === 'authed'
+  // Signed in but the account hasn't agreed to the AI data sharing yet: only
+  // the consent screen is reachable (see consent.tsx).
+  const needsConsent = useAuthStore((s) => s.status === 'authed' && s.user?.ai_consent === false)
+  const authed = status === 'authed' && !needsConsent
   const t = useTheme()
   const router = useRouter()
   const pathname = usePathname()
@@ -116,7 +119,10 @@ export default function RootLayout() {
             }}
           />
         </Stack.Protected>
-        <Stack.Protected guard={!authed}>
+        <Stack.Protected guard={needsConsent}>
+          <Stack.Screen name="consent" />
+        </Stack.Protected>
+        <Stack.Protected guard={status !== 'authed'}>
           <Stack.Screen name="login" />
         </Stack.Protected>
       </Stack>

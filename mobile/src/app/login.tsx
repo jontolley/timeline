@@ -8,7 +8,9 @@ import {
   Pressable,
   StyleSheet,
   View,
+  useColorScheme,
 } from 'react-native'
+import * as AppleAuthentication from 'expo-apple-authentication'
 import { Text, TextInput } from '@/components/Text'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import { useAuthStore } from '@/store/auth'
@@ -28,7 +30,9 @@ export default function LoginScreen() {
   const sendCode = useAuthStore((s) => s.sendCode)
   const verifyCode = useAuthStore((s) => s.verifyCode)
   const signInWithGoogle = useAuthStore((s) => s.signInWithGoogle)
+  const signInWithApple = useAuthStore((s) => s.signInWithApple)
   const t = useTheme()
+  const scheme = useColorScheme()
   const styles = useMemo(() => makeStyles(t), [t])
 
   const [step, setStep] = useState<Step>('email')
@@ -36,6 +40,10 @@ export default function LoginScreen() {
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [googleBusy, setGoogleBusy] = useState(false)
+  const [appleBusy, setAppleBusy] = useState(false)
+  // Set when Apple sign-in worked but that Apple ID isn't linked to an
+  // invited account yet: the email + code steps then link it.
+  const [appleLink, setAppleLink] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   // Seconds until "Send a new code" unlocks; 0 = ready.
   const [resendIn, setResendIn] = useState(0)
@@ -81,7 +89,7 @@ export default function LoginScreen() {
     try {
       // On success the auth store flips to 'authed' and the _layout guard
       // redirects into the tabs — no manual navigation needed here.
-      await verifyCode(email, value)
+      await verifyCode(email, value, appleLink ?? undefined)
       haptic.success()
     } catch (e) {
       fail(e)
@@ -114,6 +122,29 @@ export default function LoginScreen() {
     }
   }
 
+  async function onApple() {
+    setError(null)
+    setAppleBusy(true)
+    try {
+      const result = await signInWithApple()
+      if (result.kind === 'link') {
+        setAppleLink(result.linkToken)
+        setStep('email')
+      }
+    } catch (e) {
+      fail(e)
+    } finally {
+      setAppleBusy(false)
+    }
+  }
+
+  function cancelAppleLink() {
+    setAppleLink(null)
+    setStep('email')
+    setCode('')
+    setError(null)
+  }
+
   async function onGoogle() {
     setError(null)
     setGoogleBusy(true)
@@ -142,6 +173,15 @@ export default function LoginScreen() {
         <View style={styles.form}>
           {step === 'email' ? (
             <>
+              {appleLink ? (
+                <View style={styles.linkNote}>
+                  <Text style={styles.linkTitle}>Link your Apple ID</Text>
+                  <Text style={styles.hint}>
+                    Enter the email you were invited to Hindsite with. We’ll send it a code, and after that Sign in with
+                    Apple will work on its own.
+                  </Text>
+                </View>
+              ) : null}
               <View style={styles.field}>
                 <Icon name="envelope" size={19} color={t.secondary} weight="regular" />
                 <TextInput
@@ -174,31 +214,57 @@ export default function LoginScreen() {
                 style={({ pressed }) => [styles.button, (busy || pressed) && styles.buttonDim]}
                 onPress={onSendCode}
                 accessibilityRole="button"
-                disabled={busy || googleBusy}
+                disabled={busy || googleBusy || appleBusy}
               >
                 {busy ? <ActivityIndicator color={t.onTint} /> : <Text style={styles.buttonText}>Continue</Text>}
               </Pressable>
               <Text style={styles.footnote}>We’ll email you a 6-digit code. No password needed.</Text>
-              <View style={styles.orRow}>
-                <View style={styles.orLine} />
-                <Text style={styles.orText}>or</Text>
-                <View style={styles.orLine} />
-              </View>
-              <Pressable
-                style={({ pressed }) => [styles.googleButton, (googleBusy || pressed) && styles.buttonDim]}
-                onPress={onGoogle}
-                disabled={busy || googleBusy}
-                accessibilityRole="button"
-              >
-                {googleBusy ? (
-                  <ActivityIndicator color={t.label} />
-                ) : (
-                  <>
-                    <Image source={require('../../assets/google-g.png')} style={styles.googleLogo} />
-                    <Text style={styles.googleText}>Continue with Google</Text>
-                  </>
-                )}
-              </Pressable>
+              {appleLink ? (
+                <Pressable onPress={cancelAppleLink} disabled={busy} hitSlop={8} accessibilityRole="button">
+                  <Text style={styles.link}>Cancel</Text>
+                </Pressable>
+              ) : (
+                <>
+                  <View style={styles.orRow}>
+                    <View style={styles.orLine} />
+                    <Text style={styles.orText}>or</Text>
+                    <View style={styles.orLine} />
+                  </View>
+                  {Platform.OS === 'ios' ? (
+                    <View
+                      style={appleBusy ? styles.buttonDim : undefined}
+                      pointerEvents={busy || googleBusy || appleBusy ? 'none' : 'auto'}
+                    >
+                      <AppleAuthentication.AppleAuthenticationButton
+                        buttonType={AppleAuthentication.AppleAuthenticationButtonType.CONTINUE}
+                        buttonStyle={
+                          scheme === 'dark'
+                            ? AppleAuthentication.AppleAuthenticationButtonStyle.WHITE
+                            : AppleAuthentication.AppleAuthenticationButtonStyle.BLACK
+                        }
+                        cornerRadius={28}
+                        style={styles.appleButton}
+                        onPress={() => void onApple()}
+                      />
+                    </View>
+                  ) : null}
+                  <Pressable
+                    style={({ pressed }) => [styles.googleButton, (googleBusy || pressed) && styles.buttonDim]}
+                    onPress={onGoogle}
+                    disabled={busy || googleBusy || appleBusy}
+                    accessibilityRole="button"
+                  >
+                    {googleBusy ? (
+                      <ActivityIndicator color={t.label} />
+                    ) : (
+                      <>
+                        <Image source={require('../../assets/google-g.png')} style={styles.googleLogo} />
+                        <Text style={styles.googleText}>Continue with Google</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </>
+              )}
               <Text style={styles.footnote}>
                 <Text style={styles.footLink} onPress={() => void Linking.openURL('https://hindsite.app/privacy')}>
                   Privacy Policy
@@ -338,6 +404,9 @@ function makeStyles(t: Theme) {
       ...cardShadow(t),
     },
     googleLogo: { width: 20, height: 20 },
+    appleButton: { height: 56, width: '100%' },
+    linkNote: { gap: 6, marginBottom: 4 },
+    linkTitle: { fontFamily: font.serif, fontSize: 24, color: t.label, textAlign: 'center' },
     googleText: { color: t.label, fontFamily: font.heavy, fontSize: 17 },
     footnote: { fontFamily: font.semibold, fontSize: 13.5, lineHeight: 19, color: t.secondary, textAlign: 'center' },
     footLink: { color: t.tintText, fontFamily: font.heavy },

@@ -313,6 +313,16 @@ async def _ensure_auth_indexes():
         await sessions_collection.create_index(
             "app_handoff", name="sessions_app_handoff", sparse=True
         )
+    # Sign in with Apple: one Apple ID per user, and parked links (waiting for
+    # the invited email's code) expire on their own.
+    existing = await users_collection.index_information()
+    if "users_apple_sub" not in existing:
+        await users_collection.create_index(
+            "apple_sub", name="users_apple_sub", unique=True, sparse=True
+        )
+    pending = users_collection.database["apple_pending_links"]
+    if "apple_pending_ttl" not in await pending.index_information():
+        await pending.create_index("expires_at", expireAfterSeconds=0, name="apple_pending_ttl")
 
 
 async def _ensure_timeline_indexes():

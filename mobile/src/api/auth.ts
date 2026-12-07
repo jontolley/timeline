@@ -28,15 +28,42 @@ export async function requestCode(email: string): Promise<void> {
 
 export type ExchangeResult = { token: string; email: string }
 
-export async function exchangeCode(email: string, code: string): Promise<ExchangeResult> {
+// `appleLinkToken` comes from appleSignIn() when that Apple ID isn't linked
+// yet: proving the invited email with the code also links it.
+export async function exchangeCode(email: string, code: string, appleLinkToken?: string): Promise<ExchangeResult> {
   const res = await http('/auth/exchange-code', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, code }),
+    body: JSON.stringify({ email, code, apple_link_token: appleLinkToken ?? null }),
     auth: false,
   })
-  if (res.status === 400) throw new Error('That code is invalid or expired.')
+  if (res.status === 409) throw new Error('That Apple ID is already linked to another Hindsite account.')
+  if (res.status === 400) {
+    const detail = await res
+      .json()
+      .then((b: { detail?: string }) => b.detail)
+      .catch(() => undefined)
+    throw new Error(detail?.startsWith('Apple') ? detail : 'That code is invalid or expired.')
+  }
   if (!res.ok) throw new Error('Sign-in failed. Please try again.')
+  return res.json()
+}
+
+export type AppleSignInResult = ExchangeResult | { link_required: true; link_token: string }
+
+export async function appleSignIn(body: {
+  identity_token: string
+  nonce: string
+  authorization_code: string | null
+  full_name: string | null
+}): Promise<AppleSignInResult> {
+  const res = await http('/auth/apple/app-signin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    auth: false,
+  })
+  if (!res.ok) throw new Error('Apple sign-in didn’t work. Please try again.')
   return res.json()
 }
 
@@ -45,6 +72,31 @@ export type Me = {
   email?: string
   role?: string
   user_id?: string
+  ai_consent?: boolean
+}
+
+// One-time permission to send moments to the AI providers (App Store 5.1.2).
+export async function giveAiConsent(): Promise<void> {
+  const res = await http('/auth/ai-consent', { method: 'POST' })
+  if (!res.ok) throw new Error('Couldn’t save that. Please try again.')
+}
+
+export type Footprint = { email: string; events: number; people: number; media: number }
+
+export async function fetchFootprint(): Promise<Footprint> {
+  const res = await http('/auth/account/footprint')
+  if (!res.ok) throw new Error(`Request failed: ${res.status}`)
+  return res.json()
+}
+
+// Deletes the account and everything in it. The server ends every session.
+export async function deleteAccount(): Promise<void> {
+  const res = await http('/auth/account', { method: 'DELETE' })
+  if (res.status === 400) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.detail || 'Couldn’t delete your account.')
+  }
+  if (!res.ok) throw new Error('Couldn’t delete your account. Please try again.')
 }
 
 export async function fetchMe(): Promise<Me> {
