@@ -16,7 +16,10 @@
       "supportsTablet": true,
       "bundleIdentifier": "app.hindsite.mobile",
       "buildNumber": "2",
-      "appleTeamId": "BVSVZN6GVA"
+      "appleTeamId": "BVSVZN6GVA",
+      "config": {
+        "usesNonExemptEncryption": false
+      }
     },
     "android": {
       "package": "app.hindsite.mobile"
