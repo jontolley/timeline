@@ -15,7 +15,8 @@
       },
       "supportsTablet": true,
       "bundleIdentifier": "app.hindsite.mobile",
-      "buildNumber": "2"
+      "buildNumber": "2",
+      "appleTeamId": "BVSVZN6GVA"
     },
     "android": {
       "package": "app.hindsite.mobile"
